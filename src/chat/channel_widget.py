@@ -181,6 +181,10 @@ class ChannelWidget(QObject):
         self.base.cid = self.channel.id_key
         self.chat_edit.returnPressed.connect(self._at_line_typed)
         self.nick_list.resized.connect(self._chatter_list_resized)
+        splitter_sizes = Settings.get_list("chat/splitter", type=int, default=[])
+        if len(splitter_sizes) == 2:
+            self.form.splitter.setSizes(splitter_sizes)
+        self.form.splitter.splitterMoved.connect(self._save_splitter_sizes)
         self.chat_edit.set_channel(self.channel)
         self.nick_filter.textChanged.connect(self._set_chatter_filter)
         self.chat_area.anchorClicked.connect(self._url_clicked)
@@ -226,6 +230,9 @@ class ChannelWidget(QObject):
 
     def _chatter_list_resized(self, size):
         self.chatter_list_resized.emit(size)
+
+    def _save_splitter_sizes(self) -> None:
+        Settings.set("chat/splitter", self.form.splitter.sizes())
 
     def _url_clicked(self, url):
         self.url_clicked.emit(url)
