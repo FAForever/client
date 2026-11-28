@@ -70,7 +70,7 @@ jobs:
           Write-Host "INCLUDEPY=$INCLUDEPY"
           $SYSLIBPY = "python" + "${{ env.PYTHON_VERSION }}".Replace(".", "")
           Write-Host "SYSLIBPY=$SYSLIBPY"
-          zig build -Dsyslibpy="$SYSLIBPY" -Dincludepy="$INCLUDEPY" -Dlibpy="$LIBPY" -Drelease=true
+          zig build -Dsyslibpy="$SYSLIBPY" -Dincludepy="$INCLUDEPY" -Dlibpy="$LIBPY" -Drelease=true -Dcpu=baseline
           move zig-out/bin/zigfafreplay.dll ../../../zigfafreplay.pyd
 
 
@@ -176,7 +176,7 @@ jobs:
           INCLUDEPY=$(python3 -c "import sysconfig; print(sysconfig.get_config_var('INCLUDEPY'))")
           echo "INCLUDEPY=$INCLUDEPY"
           echo "SYSLIBPY=$SYSLIBPY"
-          zig build -Dsyslibpy="python3" -Dincludepy="$INCLUDEPY" -Dlibpy="$LIBPY" -Drelease=true
+          zig build -Dsyslibpy="python3" -Dincludepy="$INCLUDEPY" -Dlibpy="$LIBPY" -Drelease=true -Dcpu=baseline
           mv zig-out/lib/libzigfafreplay.so ../../../zigfafreplay.so
 
       - name: Shrink scipy dependency
