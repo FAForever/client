@@ -56,7 +56,6 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
     sorting there makes every filter change re-sort all the matching rows
     """
 
-    # above this many chatters added at once, the model is reset instead
     MAX_SINGLE_INSERTS = 100
 
     def __init__(
@@ -649,10 +648,10 @@ class ChatterItemDelegate(StyledItemDelegate):
         painter.restore()
 
     def _draw_group_header(
-            self,
-            painter: QtGui.QPainter,
-            option: QtWidgets.QStyleOptionViewItem,
-            header: ChatterGroupItem,
+        self,
+        painter: QtGui.QPainter,
+        option: QtWidgets.QStyleOptionViewItem,
+        header: ChatterGroupItem,
     ) -> None:
         collapsed = header.group in self._chat_config.collapsed_chatter_groups
         arrow = "\u25b8" if collapsed else "\u25be"
@@ -888,7 +887,6 @@ class ChatterEventFilter(QObject):
         data, _ = self._get_data_and_elem(widget, event)
         if not isinstance(data, ChatterGroupItem):
             return False
-        # toggled on release, since every click has exactly one, also within a double click
         if event.type() == Type.MouseButtonRelease:
             self._chat_config.toggle_chatter_group(data.group)
         return True

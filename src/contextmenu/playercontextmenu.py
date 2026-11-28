@@ -167,7 +167,6 @@ class PlayerContextMenu:
             yield PlayerMenuItem.ADD_CHATTERBOX
 
     def _note_target(self, player_id: int, login: str) -> tuple[UserNotes, int | str]:
-        # IRC-only users have no id, so their notes are keyed by nickname
         if player_id == -1:
             return self._client_window.irc_user_notes, login
         return self._client_window.user_notes, player_id

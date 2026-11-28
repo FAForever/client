@@ -8,7 +8,6 @@ from src.client_import.sources import ClientSource
 class DataImporter(Protocol):
     """Imports one kind of data from other clients' settings"""
 
-    # key of the importer's button in the import page
     id: str
     title: str
 

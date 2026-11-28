@@ -94,7 +94,6 @@ class ScoreboardItemDelegate(StyledItemDelegate):
             left = rect.right() - advance - icon_size + 1
         else:
             left = rect.left() + advance
-        # text is top-aligned
         text_height = painter.fontMetrics().height()
         top = rect.top() + max(0, (text_height - icon_size) // 2)
         icon_rect = QRect(left, top, icon_size, icon_size)
