@@ -31,6 +31,7 @@ class ChatConfig(QtCore.QObject):
     channel_ping_timeout = signal_property("channel_ping_timeout")
     max_chat_lines = signal_property("max_chat_lines")
     ignore_foes = signal_property("ignore_foes")
+    load_away_chatters = signal_property("load_away_chatters")
 
     def __init__(self, settings: QtCore.QSettings) -> None:
         QtCore.QObject.__init__(self)
@@ -43,6 +44,7 @@ class ChatConfig(QtCore.QObject):
         self._channel_ping_timeout = None
         self._max_chat_lines = None
         self._ignore_foes = None
+        self._load_away_chatters = None
 
         self.hide_chatter_items = SignallingSet[ChatterLayoutElements]()
         self.hide_chatter_items.added.connect(self._emit_hidden_items)
@@ -80,6 +82,7 @@ class ChatConfig(QtCore.QObject):
         self.friendsontop = s.value("chat/friendsontop", False, type=bool)
         self.newbies_channel = s.value("chat/newbiesChannel", True, type=bool)
         self.ignore_foes = s.value("chat/ignoreFoes", True, type=bool)
+        self.load_away_chatters = s.value("chat/load_away_chatters", True, type=bool)
         self.max_chat_lines = s.value("chat/max_lines", 500, type=int)
 
         items = s.value("chat/hide_chatter_items", "")
@@ -107,6 +110,7 @@ class ChatConfig(QtCore.QObject):
         s.setValue("chat/newbiesChannel", self.newbies_channel)
         s.setValue("chat/friendsontop", self.friendsontop)
         s.setValue("chat/ignoreFoes", self.ignore_foes)
+        s.setValue("chat/load_away_chatters", self.load_away_chatters)
 
         items = " ".join(item.value for item in self.hide_chatter_items)
         s.setValue("chat/hide_chatter_items", items)

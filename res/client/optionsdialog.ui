@@ -855,6 +855,16 @@
                 </widget>
                </item>
                <item>
+                <widget class="QCheckBox" name="checkLoadAwayChatters">
+                 <property name="toolTip">
+                  <string>Away users can make up most of a channel. Not loading them saves a lot of memory</string>
+                 </property>
+                 <property name="text">
+                  <string>Load away users into chatter lists</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
                 <widget class="QGroupBox" name="autojoinChannelsBox">
                  <property name="title">
                   <string>Autojoin channels</string>
@@ -2270,6 +2280,7 @@ Folders with favourite maps remain untouched</string>
   <tabstop>checkIgnoreFoes</tabstop>
   <tabstop>spinChatMaxLines</tabstop>
   <tabstop>checkNewbiesChannel</tabstop>
+  <tabstop>checkLoadAwayChatters</tabstop>
   <tabstop>autojoinChannelsBox</tabstop>
   <tabstop>listAutojoinChannels</tabstop>
   <tabstop>buttonAddAutojoinChannel</tabstop>

@@ -248,6 +248,7 @@ class OptionsDialog(FormClass, BaseClass):
         self.checkIgnoreFoes.toggled.connect(self.enable_apply_button)
         self.spinChatMaxLines.valueChanged.connect(self.enable_apply_button)
         self.checkNewbiesChannel.toggled.connect(self.enable_apply_button)
+        self.checkLoadAwayChatters.toggled.connect(self.enable_apply_button)
         self.autojoinChannelsBox.toggled.connect(self.enable_apply_button)
         self.spinChatFontSize.valueChanged.connect(self.enable_apply_button)
         self.comboChatFontFamily.currentFontChanged.connect(self.enable_apply_button)
@@ -352,6 +353,9 @@ class OptionsDialog(FormClass, BaseClass):
             self.checkIgnoreFoes.setChecked(group.value("ignoreFoes", True, type=bool))
             self.spinChatMaxLines.setValue(group.value("max_lines", 500, type=int))
             self.checkNewbiesChannel.setChecked(group.value("newbiesChannel", True, type=bool))
+            self.checkLoadAwayChatters.setChecked(
+                group.value("load_away_chatters", True, type=bool),
+            )
             self.autojoinChannelsBox.setChecked(group.value("auto_join", True, type=bool))
             self.listAutojoinChannels.clear()
             self.listAutojoinChannels.addItems(
@@ -490,6 +494,7 @@ class OptionsDialog(FormClass, BaseClass):
             group.setValue("ignoreFoes", self.checkIgnoreFoes.isChecked())
             group.setValue("max_lines", self.spinChatMaxLines.value())
             group.setValue("newbiesChannel", self.checkNewbiesChannel.isChecked())
+            group.setValue("load_away_chatters", self.checkLoadAwayChatters.isChecked())
             group.setValue("auto_join", self.autojoinChannelsBox.isChecked())
             group.setValue(
                 "auto_join_channels",
