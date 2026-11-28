@@ -1,6 +1,16 @@
 0.x.x
 =====
 
+0.29.0
+* Add user notes
+* Add moderation reports
+* Add league leaderboards
+* Add players tab with online players
+* Add options to autoupdate maps and mods (in Settings dialog)
+* Improve chat performance
+* Improve startup performance
+* Update dependencies
+
 0.28.0
 * Fix compatibility with server
 * Update dependencies and GitHub actions
