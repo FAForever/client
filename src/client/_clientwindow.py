@@ -383,6 +383,7 @@ class ClientWindow(FormClass, BaseClass):
 
         # Wire all important signals
         self._main_tab = -1
+        self.players_widget: PlayersWidget | None = None
         self.mainTabs.currentChanged.connect(self.main_tab_changed)
         self._vault_tab = -1
         self.topTabs.currentChanged.connect(self.vault_tab_changed)
@@ -815,16 +816,6 @@ class ClientWindow(FormClass, BaseClass):
             chat_restorer, chat_announcer, chat_view,
         )
 
-        players_model = PlayersTableModel(
-            self.players, self.me, self.user_relations, self.player_colors,
-            self.avatar_downloader, self.map_preview_downloader, self.user_notes,
-        )
-        self.players_widget = PlayersWidget(
-            PlayersFilterModel(players_model, self.me, self.user_relations),
-            self.player_ctx_menu, self._game_runner, chat_controller, self._chat_model.chatters,
-        )
-        self.players_widget.private_chat_opened.connect(self._show_chat_tab)
-
         self.authorized.connect(self._connect_chat)
 
         self.logo = StatusLogo(self, self._chatMVC.model)
@@ -860,7 +851,6 @@ class ClientWindow(FormClass, BaseClass):
         # .ui file
         self.whatNewTab.layout().addWidget(self.news)
         self.chatTab.layout().addWidget(self._chatMVC.view.widget.base)
-        self.playersTab.layout().addWidget(self.players_widget)
         self.coopTab.layout().addWidget(self.coop)
         self.gamesTab.layout().addWidget(self.games)
         self.ladderTab.layout().addWidget(self.ladder)
@@ -1384,6 +1374,8 @@ class ClientWindow(FormClass, BaseClass):
 
     @QtCore.pyqtSlot(int)
     def main_tab_changed(self, curr):
+        if self.mainTabs.widget(curr) is self.playersTab and self.players_widget is None:
+            self._create_players_widget()
         self.tab_changed(self.mainTabs, curr, self._main_tab)
         self._main_tab = curr
 
@@ -1391,6 +1383,19 @@ class ClientWindow(FormClass, BaseClass):
     def vault_tab_changed(self, curr):
         self.tab_changed(self.topTabs, curr, self._vault_tab)
         self._vault_tab = curr
+
+    def _create_players_widget(self) -> None:
+        players_model = PlayersTableModel(
+            self.players, self.me, self.user_relations, self.player_colors,
+            self.avatar_downloader, self.map_preview_downloader, self.user_notes,
+        )
+        self.players_widget = PlayersWidget(
+            PlayersFilterModel(players_model, self.me, self.user_relations),
+            self.player_ctx_menu, self._game_runner, self._chatMVC.controller,
+            self._chat_model.chatters,
+        )
+        self.players_widget.private_chat_opened.connect(self._show_chat_tab)
+        self.playersTab.layout().addWidget(self.players_widget)
 
     def _show_chat_tab(self) -> None:
         self.mainTabs.setCurrentIndex(self.mainTabs.indexOf(self.chatTab))
