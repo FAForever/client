@@ -287,7 +287,7 @@ class ChatController(QObject):
         trim_count = self._chat_config.chat_line_trim_count
         if len(channel.lines) <= max_:
             return
-        trim_amount = min(len(channel.lines), trim_count)
+        trim_amount = max(trim_count, len(channel.lines) - max_)
         channel.lines.remove_lines(trim_amount)
 
     # User actions start here.

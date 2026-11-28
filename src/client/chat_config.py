@@ -80,6 +80,7 @@ class ChatConfig(QtCore.QObject):
         self.friendsontop = s.value("chat/friendsontop", False, type=bool)
         self.newbies_channel = s.value("chat/newbiesChannel", True, type=bool)
         self.ignore_foes = s.value("chat/ignoreFoes", True, type=bool)
+        self.max_chat_lines = s.value("chat/max_lines", 500, type=int)
 
         items = s.value("chat/hide_chatter_items", "")
         items = items.split()
