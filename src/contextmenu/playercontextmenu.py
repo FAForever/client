@@ -15,8 +15,11 @@ from src.client.user import User
 from src.fa.game_runner import GameRunner
 from src.model.game import GameState
 from src.model.player import Player
+from src.moderation.dialogs import ReportDialog
 from src.playercard.playerprofiledialog import PlayerProfileDialog
 from src.power import PowerTools
+from src.user_notes.dialogs import edit_user_note
+from src.user_notes.notes import UserNotes
 
 if TYPE_CHECKING:
     from src.client._clientwindow import ClientWindow
@@ -43,6 +46,10 @@ class PlayerMenuItem(Enum):
     INVITE_TO_PARTY = "Invite to party"
     KICK_FROM_PARTY = "Kick from party"
     VIEW_PROFILE = "View profile"
+    ADD_NOTE = "Add note"
+    EDIT_NOTE = "Edit note"
+    REMOVE_NOTE = "Remove note"
+    REPORT = "Report player"
 
 
 class PlayerContextMenu:
@@ -77,7 +84,9 @@ class PlayerContextMenu:
         yield list(self.player_actions(player_id, is_me=is_me))
         yield list(self.friend_actions(player_id, login, is_me=is_me))
         yield list(self.ignore_actions(player_id, login, is_me=is_me))
+        yield list(self.note_actions(player_id, login))
         yield list(self.party_actions(player_id, is_me=is_me))
+        yield list(self.report_actions(player_id, is_me=is_me))
 
     def user_actions(self, player_id: int) -> Generator[PlayerMenuItem]:
         if player_id != -1:
@@ -157,6 +166,19 @@ class PlayerContextMenu:
         else:
             yield PlayerMenuItem.ADD_CHATTERBOX
 
+    def _note_target(self, player_id: int, login: str) -> tuple[UserNotes, int | str]:
+        if player_id == -1:
+            return self._client_window.irc_user_notes, login
+        return self._client_window.user_notes, player_id
+
+    def note_actions(self, player_id: int, login: str) -> Generator[PlayerMenuItem]:
+        notes, key = self._note_target(player_id, login)
+        if notes.has(key):
+            yield PlayerMenuItem.EDIT_NOTE
+            yield PlayerMenuItem.REMOVE_NOTE
+        else:
+            yield PlayerMenuItem.ADD_NOTE
+
     def party_actions(
             self,
             player_id: int,
@@ -177,6 +199,10 @@ class PlayerContextMenu:
             return
         else:
             yield PlayerMenuItem.INVITE_TO_PARTY
+
+    def report_actions(self, player_id: int, *, is_me: bool) -> Generator[PlayerMenuItem]:
+        if player_id != -1 and not is_me and self._me.player is not None:
+            yield PlayerMenuItem.REPORT
 
     def get_context_menu(self, login: str, player_id: int) -> QMenu:
         return self.menu(login, player_id)
@@ -229,6 +255,14 @@ class PlayerContextMenu:
             self._client_window.invite_to_party(player_id)
         elif kind == Items.KICK_FROM_PARTY:
             self._client_window.games.kickPlayerFromParty(player_id)
+        elif kind in [Items.ADD_NOTE, Items.EDIT_NOTE]:
+            notes, key = self._note_target(player_id, login)
+            edit_user_note(self._parent_widget, notes, key, login)
+        elif kind == Items.REMOVE_NOTE:
+            notes, key = self._note_target(player_id, login)
+            notes.remove(key)
+        elif kind == Items.REPORT:
+            ReportDialog(self._me.player.id, self._parent_widget, [login]).show()
 
     def _handle_game(self, player_id: int) -> None:
         online_player = self._get_online_player_by_id(player_id)
@@ -276,6 +310,8 @@ class PlayerContextMenu:
             self._client_window.avatar_downloader,
             str(player_id),
             self,
+            self._me.player,
+            self._client_window.players,
             self._client_window,
         )
         dialog.run()

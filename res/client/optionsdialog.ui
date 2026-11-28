@@ -85,6 +85,11 @@
         <string>Data and Cache</string>
        </property>
       </item>
+      <item>
+       <property name="text">
+        <string>Import</string>
+       </property>
+      </item>
      </widget>
      <widget class="QStackedWidget" name="tabOption">
       <property name="currentIndex">
@@ -787,6 +792,52 @@
                  </property>
                 </widget>
                </item>
+               <item>
+                <layout class="QHBoxLayout" name="layoutChatMaxLines">
+                 <item>
+                  <widget class="QLabel" name="labelChatMaxLines">
+                   <property name="toolTip">
+                    <string>Higher values use more memory</string>
+                   </property>
+                   <property name="text">
+                    <string>Lines kept per channel:</string>
+                   </property>
+                  </widget>
+                 </item>
+                 <item>
+                  <widget class="QSpinBox" name="spinChatMaxLines">
+                   <property name="toolTip">
+                    <string>Higher values use more memory</string>
+                   </property>
+                   <property name="minimum">
+                    <number>100</number>
+                   </property>
+                   <property name="maximum">
+                    <number>5000</number>
+                   </property>
+                   <property name="singleStep">
+                    <number>100</number>
+                   </property>
+                   <property name="value">
+                    <number>500</number>
+                   </property>
+                  </widget>
+                 </item>
+                 <item>
+                  <spacer name="spacerChatMaxLines">
+                   <property name="orientation">
+                    <enum>Qt::Orientation::Horizontal</enum>
+                   </property>
+                   <property name="sizeHint" stdset="0">
+                    <size>
+                     <width>40</width>
+                     <height>20</height>
+                    </size>
+                   </property>
+                  </spacer>
+                 </item>
+                </layout>
+               </item>
               </layout>
              </widget>
             </item>
@@ -800,6 +851,16 @@
                 <widget class="QCheckBox" name="checkNewbiesChannel">
                  <property name="text">
                   <string>Use Newbies Channel</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QCheckBox" name="checkLoadAwayChatters">
+                 <property name="toolTip">
+                  <string>Away users can make up most of a channel. Not loading them saves a lot of memory</string>
+                 </property>
+                 <property name="text">
+                  <string>Load away users into chatter lists</string>
                  </property>
                 </widget>
                </item>
@@ -1070,36 +1131,60 @@
                 </layout>
                </item>
                <item>
-                <widget class="QCheckBox" name="checkAutoDownloadMods">
-                 <property name="text">
-                  <string>Automatic Downloading of Mods</string>
-                 </property>
-                </widget>
-               </item>
-               <item>
-                <widget class="QCheckBox" name="checkAutoDownloadMaps">
-                 <property name="text">
-                  <string>Automatic Downloading of Maps</string>
-                 </property>
-                </widget>
-               </item>
-               <item>
-                <widget class="QCheckBox" name="checkAutoGenerateMaps">
-                 <property name="text">
-                  <string>Automatic Generating of Maps</string>
-                 </property>
-                </widget>
-               </item>
-               <item>
-                <widget class="QCheckBox" name="checkAutoDeleteGeneratedMaps">
-                 <property name="toolTip">
-                  <string>Removes map folders whose names match generated maps pattern
+                <layout class="QGridLayout" name="vaultsCheckboxesGrid">
+                 <item row="0" column="0">
+                  <widget class="QCheckBox" name="checkAutoDownloadMods">
+                   <property name="text">
+                    <string>Automatic Downloading of Mods</string>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="1" column="0">
+                  <widget class="QCheckBox" name="checkAutoDownloadMaps">
+                   <property name="text">
+                    <string>Automatic Downloading of Maps</string>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="0" column="1">
+                  <widget class="QCheckBox" name="checkAutoUpdateMods">
+                   <property name="toolTip">
+                    <string>Before hosting a game, download the latest vault versions of the selected mods</string>
+                   </property>
+                   <property name="text">
+                    <string>Automatic Updating of Mods</string>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="1" column="1">
+                  <widget class="QCheckBox" name="checkAutoUpdateMap">
+                   <property name="toolTip">
+                    <string>Before hosting a game, download the latest vault version of the selected map</string>
+                   </property>
+                   <property name="text">
+                    <string>Automatic Updating of Map</string>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="2" column="0">
+                  <widget class="QCheckBox" name="checkAutoGenerateMaps">
+                   <property name="text">
+                    <string>Automatic Generating of Maps</string>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="3" column="0">
+                  <widget class="QCheckBox" name="checkAutoDeleteGeneratedMaps">
+                   <property name="toolTip">
+                    <string>Removes map folders whose names match generated maps pattern
 Folders with favourite maps remain untouched</string>
-                 </property>
-                 <property name="text">
-                  <string>Delete Generated Maps on Exit</string>
-                 </property>
-                </widget>
+                   </property>
+                   <property name="text">
+                    <string>Delete Generated Maps on Exit</string>
+                   </property>
+                  </widget>
+                 </item>
+                </layout>
                </item>
               </layout>
              </widget>
@@ -2010,6 +2095,134 @@ Folders with favourite maps remain untouched</string>
         </item>
        </layout>
       </widget>
+      <widget class="QWidget" name="importPage">
+       <layout class="QVBoxLayout" name="importPageLayout">
+        <property name="leftMargin">
+         <number>0</number>
+        </property>
+        <property name="topMargin">
+         <number>0</number>
+        </property>
+        <property name="rightMargin">
+         <number>0</number>
+        </property>
+        <property name="bottomMargin">
+         <number>0</number>
+        </property>
+        <item>
+         <widget class="QGroupBox" name="importSourceBox">
+          <property name="title">
+           <string>Import from another client</string>
+          </property>
+          <layout class="QFormLayout" name="importSourceLayout">
+           <item row="0" column="0">
+            <widget class="QLabel" name="labelImportSource">
+             <property name="text">
+              <string>Client:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="0" column="1">
+            <widget class="QComboBox" name="comboImportSource"/>
+           </item>
+           <item row="1" column="0">
+            <widget class="QLabel" name="labelImportPath">
+             <property name="text">
+              <string>Settings file:</string>
+             </property>
+            </widget>
+           </item>
+           <item row="1" column="1">
+            <layout class="QHBoxLayout" name="importPathLayout">
+             <item>
+              <widget class="QLineEdit" name="editImportPath">
+               <property name="placeholderText">
+                <string>Path to the client's settings file</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="buttonBrowseImportPath">
+               <property name="text">
+                <string>Browse</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </item>
+           <item row="2" column="1">
+            <widget class="QLabel" name="labelImportStatus">
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
+        <item>
+         <widget class="QGroupBox" name="importDataBox">
+          <property name="title">
+           <string>Data to import</string>
+          </property>
+          <layout class="QVBoxLayout" name="importDataLayout">
+           <item>
+            <widget class="QLabel" name="labelImportHint">
+             <property name="font">
+              <font>
+               <italic>true</italic>
+              </font>
+             </property>
+             <property name="text">
+              <string>Imported data is applied immediately. If some of it differs from what you already have, you will be asked what to keep.</string>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <layout class="QHBoxLayout" name="importUserNotesLayout">
+             <item>
+              <widget class="QPushButton" name="buttonImportUserNotes">
+               <property name="text">
+                <string>Import user notes</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <spacer name="importUserNotesSpacer">
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+               <property name="sizeHint" stdset="0">
+                <size>
+                 <width>40</width>
+                 <height>20</height>
+                </size>
+               </property>
+              </spacer>
+             </item>
+            </layout>
+           </item>
+          </layout>
+         </widget>
+        </item>
+        <item>
+         <spacer name="importPageSpacer">
+          <property name="orientation">
+           <enum>Qt::Orientation::Vertical</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>40</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </widget>
      </widget>
     </widget>
    </item>
@@ -2065,7 +2278,9 @@ Folders with favourite maps remain untouched</string>
   <tabstop>checkFriendReplays</tabstop>
   <tabstop>checkSoundEffects</tabstop>
   <tabstop>checkIgnoreFoes</tabstop>
+  <tabstop>spinChatMaxLines</tabstop>
   <tabstop>checkNewbiesChannel</tabstop>
+  <tabstop>checkLoadAwayChatters</tabstop>
   <tabstop>autojoinChannelsBox</tabstop>
   <tabstop>listAutojoinChannels</tabstop>
   <tabstop>buttonAddAutojoinChannel</tabstop>
@@ -2083,6 +2298,8 @@ Folders with favourite maps remain untouched</string>
   <tabstop>buttonBrowseVault</tabstop>
   <tabstop>checkAutoDownloadMods</tabstop>
   <tabstop>checkAutoDownloadMaps</tabstop>
+  <tabstop>checkAutoUpdateMods</tabstop>
+  <tabstop>checkAutoUpdateMap</tabstop>
   <tabstop>checkAutoGenerateMaps</tabstop>
   <tabstop>checkAutoDeleteGeneratedMaps</tabstop>
   <tabstop>scrollArea_6</tabstop>

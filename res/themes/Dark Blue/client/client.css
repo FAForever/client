@@ -1551,6 +1551,13 @@ QFrame#vetoFrame:hover {
     background: #0F172A;
 }
 
+ChatArea {
+    qproperty-hoverColor: rgba(255, 255, 255, 20);
+    qproperty-flashColor: rgba(255, 213, 79, 64);
+    qproperty-replyButtonColor: #3c3c3c;
+    qproperty-replyButtonTextColor: #dcdcdc;
+}
+
 /* CUSTOM RULES */
 QTextBrowser::custom {
     highlight-background-color: yellow;
@@ -1610,6 +1617,13 @@ RatingPlotCrosshairs::custom {
     line-color: green;
     text-color: black;
     background-color: #ffff00;
+}
+
+StatsPlot::custom {
+    background-color: #1E293B;
+    text-color: #CBD5E1;
+    axis-color: #475569;
+    palette: #60A5FA #F87171 #34D399 #FBBF24 #A78BFA #22D3EE;
 }
 
 RatingPlotWidget::custom {

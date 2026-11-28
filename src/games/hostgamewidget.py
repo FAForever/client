@@ -40,6 +40,7 @@ from src.vaults.modvault.utils import ModInfo
 from src.vaults.modvault.utils import getActiveMods
 from src.vaults.modvault.utils import getInstalledMods
 from src.vaults.modvault.utils import setActiveMods
+from src.vaults.modvault.utils import updateModsToLatest
 
 if TYPE_CHECKING:
     from src.client._clientwindow import ClientWindow
@@ -569,17 +570,29 @@ class HostGameWidget(QDialog):
                 rating_max=self.ui.ratingMaxSpinBox.value(),
             )
 
+        if self.game.featured_mod != "coop" and Settings.get("maps/autoupdate", False, type=bool):
+            mapname = maps.updateMapToLatest(self.game.mapname)
+            if mapname != self.game.mapname:
+                map_info = maps.CachedMapsMetadata.get_map(mapname)
+                max_players = map_info["max_players"] if map_info else self.game.max_players
+                self.game.update(mapname=mapname, max_players=max_players)
+
+        mods = self.selected_mods()
+        if Settings.get("mods/autoupdate", False, type=bool):
+            mods = updateModsToLatest(mods)
+
         self.save_last_hosted_settings()
-        self.save_active_mods()
+        self.save_active_mods(mods)
 
         self.launch.emit(self.game, password)
         self.done(0)
 
-    def save_active_mods(self) -> None:
-        mods = [
-            self.mods[moditem.text()]
-            for moditem in self.ui.modList.selectedItems()
-        ]
+    def selected_mods(self) -> list[ModInfo]:
+        return [self.mods[moditem.text()] for moditem in self.ui.modList.selectedItems()]
+
+    def save_active_mods(self, mods: list[ModInfo] | None = None) -> None:
+        if mods is None:
+            mods = self.selected_mods()
         setActiveMods(mods, None, False)
 
     def save_last_hosted_settings(self) -> None:

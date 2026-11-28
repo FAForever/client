@@ -605,6 +605,13 @@ QFrame#clanMember {
 }
 
 
+ChatArea {
+    qproperty-hoverColor: rgba(0, 0, 0, 15);
+    qproperty-flashColor: rgba(253, 224, 71, 80);
+    qproperty-replyButtonColor: #e5e7eb;
+    qproperty-replyButtonTextColor: #111827;
+}
+
 /* CUSTOM RULES - LIGHT THEME */
 QTextBrowser::custom {
     highlight-background-color: #FEF08A;
@@ -664,6 +671,13 @@ RatingPlotCrosshairs::custom {
     line-color: #111827;
     text-color: black;
     background-color: #FEF08A;
+}
+
+StatsPlot::custom {
+    background-color: #F9FAFB;
+    text-color: #374151;
+    axis-color: #D1D5DB;
+    palette: #2563EB #DC2626 #16A34A #D97706 #7C3AED #0891B2;
 }
 
 RatingPlotWidget::custom {

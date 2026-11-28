@@ -1,5 +1,6 @@
 import logging
 import time
+from collections.abc import Sequence
 from enum import IntEnum
 from operator import itemgetter
 
@@ -23,6 +24,8 @@ from src import util
 from src.chat.channel_view import ChatLineCssTemplate
 from src.chat.chatter_model import ChatterLayoutElements
 from src.chat.language_channel_config import LanguageChannelConfig
+from src.client_import.importer import DataImporter
+from src.client_import.page import ClientImportPage
 from src.config import Settings
 from src.connectivity.IceAdapterProcess import IceAdapterProcess
 from src.fa.path import validate_game_path
@@ -43,8 +46,14 @@ class OptionsDialog(FormClass, BaseClass):
         NOTIFICATIONS = 3
         ICE_ADAPTER = 4
         CACHE = 5
+        IMPORT = 6
 
-    def __init__(self, parent: QWidget | None, update_tools: ClientUpdateTools) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None,
+        update_tools: ClientUpdateTools,
+        data_importers: Sequence[DataImporter] = (),
+    ) -> None:
         BaseClass.__init__(self, parent)
         self.setModal(True)
         self.setupUi(self)
@@ -68,6 +77,16 @@ class OptionsDialog(FormClass, BaseClass):
             "Use pipe to stream live replay data. Avoids Premature EOF errors,\n"
             "but the replay will end abruptly with no ability to select armies/see\n"
             "statistics/etc.",
+        )
+
+        self.import_page = ClientImportPage(
+            source_combo=self.comboImportSource,
+            path_edit=self.editImportPath,
+            browse_button=self.buttonBrowseImportPath,
+            status_label=self.labelImportStatus,
+            import_buttons={"user_notes": self.buttonImportUserNotes},
+            importers=data_importers,
+            parent_widget=self,
         )
 
         self.tabSelection.currentRowChanged.connect(self.change_tab)
@@ -227,7 +246,9 @@ class OptionsDialog(FormClass, BaseClass):
         self.checkFriendReplays.toggled.connect(self.enable_apply_button)
         self.checkSoundEffects.toggled.connect(self.enable_apply_button)
         self.checkIgnoreFoes.toggled.connect(self.enable_apply_button)
+        self.spinChatMaxLines.valueChanged.connect(self.enable_apply_button)
         self.checkNewbiesChannel.toggled.connect(self.enable_apply_button)
+        self.checkLoadAwayChatters.toggled.connect(self.enable_apply_button)
         self.autojoinChannelsBox.toggled.connect(self.enable_apply_button)
         self.spinChatFontSize.valueChanged.connect(self.enable_apply_button)
         self.comboChatFontFamily.currentFontChanged.connect(self.enable_apply_button)
@@ -245,6 +266,8 @@ class OptionsDialog(FormClass, BaseClass):
         self.editVaultPath.textChanged.connect(self.enable_apply_button)
         self.checkAutoDownloadMods.toggled.connect(self.enable_apply_button)
         self.checkAutoDownloadMaps.toggled.connect(self.enable_apply_button)
+        self.checkAutoUpdateMods.toggled.connect(self.enable_apply_button)
+        self.checkAutoUpdateMap.toggled.connect(self.enable_apply_button)
         self.checkAutoGenerateMaps.toggled.connect(self.enable_apply_button)
         self.checkAutoDeleteGeneratedMaps.toggled.connect(self.enable_apply_button)
 
@@ -328,7 +351,11 @@ class OptionsDialog(FormClass, BaseClass):
             self.checkFriendReplays.setChecked(group.value("livereplays", True, type=bool))
             self.checkSoundEffects.setChecked(group.value("soundeffects", True, type=bool))
             self.checkIgnoreFoes.setChecked(group.value("ignoreFoes", True, type=bool))
+            self.spinChatMaxLines.setValue(group.value("max_lines", 500, type=int))
             self.checkNewbiesChannel.setChecked(group.value("newbiesChannel", True, type=bool))
+            self.checkLoadAwayChatters.setChecked(
+                group.value("load_away_chatters", True, type=bool),
+            )
             self.autojoinChannelsBox.setChecked(group.value("auto_join", True, type=bool))
             self.listAutojoinChannels.clear()
             self.listAutojoinChannels.addItems(
@@ -372,6 +399,8 @@ class OptionsDialog(FormClass, BaseClass):
 
         self.checkAutoDownloadMods.setChecked(Settings.get("mods/autodownload", False, type=bool))
         self.checkAutoDownloadMaps.setChecked(Settings.get("maps/autodownload", False, type=bool))
+        self.checkAutoUpdateMods.setChecked(Settings.get("mods/autoupdate", False, type=bool))
+        self.checkAutoUpdateMap.setChecked(Settings.get("maps/autoupdate", False, type=bool))
         self.checkAutoGenerateMaps.setChecked(
             Settings.get("mapGenerator/autostart", False, type=bool),
         )
@@ -463,7 +492,9 @@ class OptionsDialog(FormClass, BaseClass):
             group.setValue("livereplays", self.checkFriendReplays.isChecked())
             group.setValue("soundeffects", self.checkSoundEffects.isChecked())
             group.setValue("ignoreFoes", self.checkIgnoreFoes.isChecked())
+            group.setValue("max_lines", self.spinChatMaxLines.value())
             group.setValue("newbiesChannel", self.checkNewbiesChannel.isChecked())
+            group.setValue("load_away_chatters", self.checkLoadAwayChatters.isChecked())
             group.setValue("auto_join", self.autojoinChannelsBox.isChecked())
             group.setValue(
                 "auto_join_channels",
@@ -499,6 +530,7 @@ class OptionsDialog(FormClass, BaseClass):
 
         with Settings.group("maps") as group:
             group.setValue("autodownload", self.checkAutoDownloadMaps.isChecked())
+            group.setValue("autoupdate", self.checkAutoUpdateMap.isChecked())
             group.setValue("autodelete_generated", self.checkAutoDeleteGeneratedMaps.isChecked())
 
         if text := self.editFAPath.text().strip():
@@ -506,6 +538,7 @@ class OptionsDialog(FormClass, BaseClass):
         if text := self.editVaultPath.text().strip():
             Settings.set("vault/custom_path", text)
         Settings.set("mods/autodownload", self.checkAutoDownloadMods.isChecked())
+        Settings.set("mods/autoupdate", self.checkAutoUpdateMods.isChecked())
         Settings.set("mapGenerator/autostart", self.checkAutoGenerateMaps.isChecked())
 
         if (vault_path := self.editVaultPath.text().strip()) and vault_path != util.VAULTS_BASE_DIR:
@@ -666,6 +699,7 @@ class OptionsDialog(FormClass, BaseClass):
             avatar=avatar,
             tags=tags,
             padding=self.spinChatPadding.value(),
+            reply="",
         )
         self.browserChatArea.append(formatted)
 

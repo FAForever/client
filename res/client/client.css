@@ -1613,6 +1613,13 @@ QMessageBox {
     messagebox-text-interaction-flags: 1;
 }
 
+ChatArea {
+    qproperty-hoverColor: rgba(255, 255, 255, 20);
+    qproperty-flashColor: rgba(255, 213, 79, 64);
+    qproperty-replyButtonColor: #3c3c3c;
+    qproperty-replyButtonTextColor: #dcdcdc;
+}
+
 /* CUSTOM RULES */
 QTextBrowser::custom {
     highlight-background-color: yellow;
@@ -1674,9 +1681,22 @@ RatingPlotCrosshairs::custom {
     background-color: #ffff00;
 }
 
+StatsPlot::custom {
+    background-color: #202025;
+    text-color: #C9CDD4;
+    axis-color: #4A4D55;
+    palette: #4C9AFF #F2685F #3DD68C #F5B841 #A78BFA #2EC4D6;
+}
+
 RatingPlotWidget::custom {
     color: orange;
     max-rating-color: #A78BFA;
+    background-color: #202025;
+}
+
+RatingComparisonPlot::custom {
+    player-color: orange;
+    me-color: #4C9AFF;
     background-color: #202025;
 }
 

@@ -6,9 +6,16 @@ from src.qt.utils import qopen
 
 logger = logging.getLogger(__name__)
 
+REBUILT_ENGINE_MARKER = "ProductName\0\0faf-re\0".encode("utf-16-le")
+
 
 class FAPatcher:
     version_addresses = (0xd3d40, 0x47612d, 0x476666)
+
+    @staticmethod
+    def is_rebuilt_engine(path: str) -> bool:
+        with qopen(path, QFile.OpenModeFlag.ReadOnly) as file:
+            return file.isOpen() and file.readAll().contains(REBUILT_ENGINE_MARKER)
 
     @staticmethod
     def read_version(path: str) -> int:

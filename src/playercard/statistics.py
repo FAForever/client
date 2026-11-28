@@ -1,16 +1,19 @@
 from collections.abc import Generator
 from collections.abc import Iterable
 
+lazy import numpy as np
+lazy import pyqtgraph as pg
+
 from src.api.models.LeaderboardRating import LeaderboardRating
 from src.api.models.PlayerEvent import PlayerEvent
-from src.heavy_modules import np
-from src.heavy_modules import pg
 from src.playercard.events import BUILT_LOST_METRICS
 from src.playercard.events import EXPERIMENTALS_BUILT_LOST_METRICS
 from src.playercard.events import FACTION_PLAYS_METRICS
 from src.playercard.events import PlayerEventMetric
 from src.qt.graphics.labeledbargraphitem import LabeledBarGraphItem
 from src.qt.graphics.piechartitem import PieChartItem
+from src.qt.graphics.plotstyle import PlotColors
+from src.qt.graphics.plotstyle import apply_colors
 
 BAR_GROUP_WIDTH = 0.8
 
@@ -35,7 +38,8 @@ class StatsCharts:
             categories.append(metric.name)
         x_pos = np.arange(len(categories))
         bar_width = BAR_GROUP_WIDTH / 3
-        colors = ("b", "g", "r")
+        palette = PlotColors.from_theme().palette
+        colors = (palette[0], palette[2], palette[1])
         sets = (set0, set1, set2)
         names = ("Total", *set_names)
         for i, (color, name, metric) in enumerate(zip(colors, names, sets)):
@@ -49,6 +53,7 @@ class StatsCharts:
             )
             plot.addItem(bar.item)
         plot.getAxis("bottom").setTicks([[(i, name) for i, name in enumerate(categories)]])
+        apply_colors(plot)
         return plot
 
     def faction_won_lost(self, mapping: dict[str, PlayerEvent]) -> pg.PlotWidget:
@@ -90,6 +95,7 @@ class StatsCharts:
         plot.hideAxis("left")
         plot.hideAxis("bottom")
         plot.setRange(xRange=(-300, 300), yRange=(-100, 100))
+        apply_colors(plot)
         return plot
 
     def player_events_charts(

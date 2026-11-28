@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 from typing import Self
@@ -7,6 +6,7 @@ from typing import Self
 from PyQt6.QtCore import QObject
 from PyQt6.QtCore import pyqtSignal
 
+from src.chat.ircconnection import ChatterInfo
 from src.chat.ircconnection import IrcConnection
 from src.client.chat_config import ChatConfig
 from src.client.user import UserRelationModel
@@ -25,8 +25,15 @@ from src.model.chat.chatter import Chatter
 from src.model.chat.chatterset import Chatterset
 
 
+@dataclass(slots=True)
+class HiddenChatter:
+    hostname: str
+    elevations: dict[ChannelID, str]
+
+
 class ChatController(QObject):
     join_requested = pyqtSignal(object)
+    chatter_away_changed = pyqtSignal(object)
 
     def __init__(
         self,
@@ -43,6 +50,7 @@ class ChatController(QObject):
         self._chat_config = chat_config
         self._chat_config.updated.connect(self._at_config_updated)
         self._line_metadata_builder = line_metadata_builder
+        self._hidden: dict[str, HiddenChatter] = {}
 
         c = connection
         c.new_line.connect(self._at_new_line)
@@ -52,6 +60,7 @@ class ChatController(QObject):
         c.chatter_quit.connect(self._at_chatter_quit)
         c.quit_channel.connect(self._at_quit_channel)
         c.chatter_renamed.connect(self._at_chatter_renamed)
+        c.chatter_away_changed.connect(self._at_chatter_away_changed)
         c.new_chatter_elevation.connect(self._at_new_chatter_elevation)
         c.new_channel_topic.connect(self._at_new_channel_topic)
         c.connected.connect(self._at_connected)
@@ -88,6 +97,7 @@ class ChatController(QObject):
             self._channels[cid] = channel
             if cid.type == ChannelType.PRIVATE:
                 self._add_me_to_channel(channel)
+                self._reveal(cid.name, away=True)
                 self._join_chatter_to_his_privchannel(cid.name)
         return self._channels[cid]
 
@@ -109,14 +119,60 @@ class ChatController(QObject):
         if key not in self._ccs:
             self._ccs[key] = ChannelChatter(channel, chatter, "")
 
-    def _check_add_new_chatter(self, cinfo):
+    def _check_add_new_chatter(self, cinfo: ChatterInfo) -> Chatter:
         if cinfo.name not in self._chatters:
-            chatter = Chatter(cinfo.name, cinfo.hostname)
+            chatter = Chatter(cinfo.name, cinfo.hostname, bool(cinfo.away))
             self._chatters[chatter.name] = chatter
             self._join_chatter_to_his_privchannel(chatter.name)
-        return self._chatters[cinfo.name]
+            return chatter
+        chatter = self._chatters[cinfo.name]
+        if cinfo.away is not None:
+            self._set_away(chatter, cinfo.away)
+        return chatter
+
+    def _set_away(self, chatter: Chatter, away: bool) -> None:
+        if chatter.away != away:
+            chatter.update(away=away)
+            self.chatter_away_changed.emit(chatter)
+
+    def _at_chatter_away_changed(self, name: str, away: bool) -> None:
+        if not away:
+            self._reveal(name, away=False)
+        if (chatter := self._chatters.get(name)) is not None:
+            self._set_away(chatter, away)
+            if away and not self._chat_config.load_away_chatters:
+                self._hide(chatter)
+
+    def _hide(self, chatter: Chatter) -> None:
+        ccs = list(chatter.channels.values())
+        if chatter.name == self._connection.nickname or any(
+            cc.channel.id_key.type != ChannelType.PUBLIC for cc in ccs
+        ):
+            return
+        if ccs:
+            elevations = {cc.channel.id_key: cc.elevation for cc in ccs}
+            self._hidden[chatter.name] = HiddenChatter(chatter.hostname, elevations)
+        self._chatters.pop(chatter.name, None)
+
+    def _reveal(self, name: str, away: bool) -> None:
+        if (hidden := self._hidden.pop(name, None)) is None:
+            return
+        chatter = self._check_add_new_chatter(ChatterInfo(name, hidden.hostname, "", away))
+        for cid, elevation in hidden.elevations.items():
+            if (channel := self._channels.get(cid)) is not None:
+                self._ccs[(cid, name)] = ChannelChatter(channel, chatter, elevation)
 
     def _add_or_update_cc(self, cid, cinfo):
+        hiding = not self._chat_config.load_away_chatters and cid.type == ChannelType.PUBLIC
+        if (
+            hiding
+            and (cinfo.away or cinfo.name in self._hidden)
+            and cinfo.name not in self._chatters
+            and cinfo.name != self._connection.nickname
+        ):
+            hidden = self._hidden.setdefault(cinfo.name, HiddenChatter(cinfo.hostname, {}))
+            hidden.elevations[cid] = cinfo.elevation
+            return
         channel = self._check_add_new_channel(cid)
         chatter = self._check_add_new_chatter(cinfo)
         key = (channel.id_key, chatter.id_key)
@@ -125,6 +181,8 @@ class ChatController(QObject):
             self._ccs[key] = cc
         else:
             self._ccs[key].update(elevation=cinfo.elevation)
+        if hiding and chatter.away:
+            self._hide(chatter)
 
     def _remove_cc(self, cid, cinfo):
         key = (cid, cinfo.name)
@@ -164,8 +222,13 @@ class ChatController(QObject):
     def _at_channel_chatter_left(self, cid, chatter):
         self._announce_part(cid, chatter)
         self._remove_cc(cid, chatter)
+        if (hidden := self._hidden.get(chatter.name)) is not None:
+            hidden.elevations.pop(cid, None)
+            if not hidden.elevations:
+                del self._hidden[chatter.name]
 
     def _at_chatter_quit(self, chatter, msg):
+        self._hidden.pop(chatter.name, None)
         chatter_obj = self._chatters.get(chatter.name, None)
         if chatter_obj is None:
             return
@@ -223,18 +286,20 @@ class ChatController(QObject):
         self._delete_channel_ignoring_connection(cid)
 
     def _at_chatter_renamed(self, old, new):
+        if (hidden := self._hidden.pop(old, None)) is not None:
+            self._hidden[new] = hidden
         if old not in self._chatters:
             return
         self._chatters[old].update(name=new)
 
     def _at_new_chatter_elevation(self, cid, chatter, added, removed):
-        key = (cid, chatter.name)
-        if key not in self._ccs:
-            return
-        cc = self._ccs[key]
-        old = cc.elevation
-        new = ''.join(c for c in old + added if c not in removed)
-        cc.update(elevation=new)
+        def merged(old: str) -> str:
+            return ''.join(c for c in old + added if c not in removed)
+
+        if (cc := self._ccs.get((cid, chatter.name))) is not None:
+            cc.update(elevation=merged(cc.elevation))
+        elif (hidden := self._hidden.get(chatter.name)) is not None and cid in hidden.elevations:
+            hidden.elevations[cid] = merged(hidden.elevations[cid])
 
     def _at_new_channel_topic(self, cid, topic):
         channel = self._channels.get(cid)
@@ -247,6 +312,7 @@ class ChatController(QObject):
         self._channels.clear()
         self._chatters.clear()
         self._ccs.clear()
+        self._hidden.clear()
         self._model.connected = True
         self._restore_privchannels(privchannels)
 
@@ -265,38 +331,38 @@ class ChatController(QObject):
 
     def _at_config_updated(self, option):
         if option == "max_chat_lines":
-            for channel in self._channels.values:
+            for channel in self._channels.values():
                 self._trim_channel_lines(channel)
+        elif option == "load_away_chatters":
+            if self._chat_config.load_away_chatters:
+                for name in list(self._hidden):
+                    self._reveal(name, away=True)
+            else:
+                for chatter in [c for c in self._chatters.values() if c.away]:
+                    self._hide(chatter)
 
     def _trim_channel_lines(self, channel):
         max_ = self._chat_config.max_chat_lines
         trim_count = self._chat_config.chat_line_trim_count
         if len(channel.lines) <= max_:
             return
-        trim_amount = min(len(channel.lines), trim_count)
+        trim_amount = max(trim_count, len(channel.lines) - max_)
         channel.lines.remove_lines(trim_amount)
 
     # User actions start here.
-    def send_message(self, cid, message):
+    def send_message(self, cid: ChannelID, message: str, reply_to: str | None = None) -> None:
         action, msg = MessageAction.parse_message(message)
         try:
             if action == MessageAction.MSG:
-                if self._connection.send_message(cid.name, msg):
-                    self._at_new_line(cid, None, self._user_chat_line(msg))
+                if self._connection.send_message(cid.name, msg, reply_to):
+                    self._echo_line(cid, msg, reply_to=reply_to)
             elif action == MessageAction.PRIVMSG:
                 chatter_name, msg = msg.split(" ", 1)
                 if self._connection.send_message(chatter_name, msg):
-                    cid = ChannelID.private_cid(chatter_name)
-                    self._at_new_line(cid, None, self._user_chat_line(msg))
+                    self._echo_line(ChannelID.private_cid(chatter_name), msg)
             elif action == MessageAction.ME:
-                if self._connection.send_action(cid.name, msg):
-                    self._at_new_line(
-                        cid,
-                        None,
-                        self._user_chat_line(
-                            msg, ChatLineType.ACTION,
-                        ),
-                    )
+                if self._connection.send_action(cid.name, msg, reply_to):
+                    self._echo_line(cid, msg, ChatLineType.ACTION, reply_to)
             elif action == MessageAction.SEEN:
                 self._connection.send_action("nickserv", f"info {msg}")
             elif action == MessageAction.TOPIC:
@@ -335,8 +401,16 @@ class ChatController(QObject):
     def join_private_channel(self, name):
         self.join_channel(ChannelID(ChannelType.PRIVATE, name))
 
-    def _user_chat_line(self, msg, type_=ChatLineType.MESSAGE):
-        return ChatLine(self._connection.nickname, msg, type_)
+    def _echo_line(
+        self,
+        cid: ChannelID,
+        msg: str,
+        type_: ChatLineType = ChatLineType.MESSAGE,
+        reply_to: str | None = None,
+    ) -> None:
+        if not self._connection.echoes_messages:
+            line = ChatLine(self._connection.nickname, msg, type_, reply_to=reply_to)
+            self._at_new_line(cid, None, line)
 
     def leave_channel(self, cid, reason):
         if cid.type == ChannelType.PRIVATE:
@@ -348,6 +422,10 @@ class ChatController(QObject):
 
     def _delete_channel_ignoring_connection(self, cid):
         self._channels.pop(cid, None)
+        if cid.type == ChannelType.PUBLIC:
+            for name, hidden in list(self._hidden.items()):
+                if hidden.elevations.pop(cid, None) is not None and not hidden.elevations:
+                    del self._hidden[name]
 
     def _should_ignore_chatter(self, cid, name):
         if name is None:

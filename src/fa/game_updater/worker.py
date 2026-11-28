@@ -225,6 +225,10 @@ class UpdaterWorker(QObject):
         exe_path = os.path.join(self.bin_dir, exe_info.name)
         self.version = int(self._resolve_base_version(exe_info))
 
+        if self.fa_patcher.is_rebuilt_engine(exe_path):
+            logger.info("Not patching %s: rebuilt engine reads version from game files", exe_path)
+            return
+
         if self.version == self.fa_patcher.read_version(exe_path):
             return
 

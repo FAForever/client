@@ -56,7 +56,7 @@ from src.games.gameitem import GameViewBuilder
 from src.games.gamemodel import GameModel
 from src.games.hostgamewidget import UnseenMapgenNames
 from src.games.hostgamewidget import build_launcher
-from src.heavy_modules import BackgroundImporter
+from src.heavy_modules_preloader import HeavyModulesPreloader
 from src.mapGenerator.mapgenManager import MapGeneratorManager
 from src.model.chat.channel import ChannelID
 from src.model.chat.channel import ChannelType
@@ -69,8 +69,12 @@ from src.model.player import Player
 from src.model.playerset import Playerset
 from src.model.rating import MatchmakerQueueType
 from src.model.rating import RatingType
+from src.moderation.dialogs import ModerationReportsDialog
 from src.news import NewsWidget
 from src.oauth.oauth_flow import OAuth2FlowInstance
+from src.players.players_model import PlayersFilterModel
+from src.players.players_model import PlayersTableModel
+from src.players.players_widget import PlayersWidget
 from src.power import PowerTools
 from src.protocol.lobbyprotocol import AuthenticationFailedCommand
 from src.protocol.lobbyprotocol import GameJoinFailedCommand
@@ -88,6 +92,8 @@ from src.ui.busy_widget import BusyWidget
 from src.ui.status_logo import StatusLogo
 from src.unitdb.unitdbtab import UnitDBTab
 from src.updater import ClientUpdateTools
+from src.user_notes.dialogs import UserNotesImporter
+from src.user_notes.notes import UserNotes
 from src.util import crash
 from src.util.gameurl import GameUrl
 from src.util.settings_menus import OptionsDialog
@@ -248,6 +254,11 @@ class ClientWindow(FormClass, BaseClass):
             relation_model, relation_controller, relation_trackers,
         )
 
+        self.user_notes = UserNotes.for_players(config.Settings)
+        self.user_notes.updated.connect(relation_trackers.players.notify_updated)
+        self.irc_user_notes = UserNotes.for_irc_users(config.Settings)
+        self.irc_user_notes.updated.connect(relation_trackers.chatters.notify_updated)
+
         self.map_preview_downloader = MapSmallPreviewDownloader()
         self.avatar_downloader = CachedImageDownloader()
 
@@ -372,6 +383,7 @@ class ClientWindow(FormClass, BaseClass):
 
         # Wire all important signals
         self._main_tab = -1
+        self.players_widget: PlayersWidget | None = None
         self.mainTabs.currentChanged.connect(self.main_tab_changed)
         self._vault_tab = -1
         self.topTabs.currentChanged.connect(self.vault_tab_changed)
@@ -389,7 +401,11 @@ class ClientWindow(FormClass, BaseClass):
         )
         self._update_tools.mandatory_update_aborted.connect(self.close)
 
-        self.options = OptionsDialog(self, self._update_tools)
+        self.options = OptionsDialog(
+            self,
+            self._update_tools,
+            data_importers=[UserNotesImporter(self.user_notes, self._player_login_by_id)],
+        )
         config.Settings.changed.connect(self.update_options)
 
         # Initialize the Menu Bar according to settings etc.
@@ -403,6 +419,10 @@ class ClientWindow(FormClass, BaseClass):
         self.mainTabs.setTabIcon(
             self.mainTabs.indexOf(self.chatTab),
             util.THEME.icon("client/chat.png"),
+        )
+        self.mainTabs.setTabIcon(
+            self.mainTabs.indexOf(self.playersTab),
+            util.THEME.icon("client/players.png"),
         )
         self.mainTabs.setTabIcon(
             self.mainTabs.indexOf(self.gamesTab),
@@ -691,7 +711,6 @@ class ClientWindow(FormClass, BaseClass):
         self.load_settings()
         self._chat_config.channel_blink_interval = 500
         self._chat_config.channel_ping_timeout = 60 * 1000
-        self._chat_config.max_chat_lines = 200
         self._chat_config.chat_line_trim_count = 50
         self._chat_config.announcement_channels = ['#aeolus']
         self._chat_config.channels_to_greet_in = ['#aeolus']
@@ -763,6 +782,8 @@ class ClientWindow(FormClass, BaseClass):
             alias_viewer=self._alias_viewer,
             client_window=self,
             game_runner=self._game_runner,
+            user_notes=self.user_notes,
+            irc_user_notes=self.irc_user_notes,
         )
 
         channel_autojoiner = ChannelAutojoiner.build(
@@ -889,7 +910,7 @@ class ClientWindow(FormClass, BaseClass):
 
         if config.Settings.get("updater/autocheck", True, type=bool):
             self._update_tools.checker.check()
-        BackgroundImporter.start()
+        HeavyModulesPreloader.start()
 
     def _connect_chat(self, me: Player) -> None:
         if not self.use_chat or self._chatMVC.connection.is_connected():
@@ -1084,6 +1105,11 @@ class ClientWindow(FormClass, BaseClass):
         self.actionShowClientConfigFile.triggered.connect(util.showConfigFile)
         self.actionSettings.triggered.connect(self.options.show)
         self.actionCheckPlayerAliases.triggered.connect(self.checkPlayerAliases)
+        self.actionModerationReports.triggered.connect(self.show_moderation_reports)
+
+    def _player_login_by_id(self, player_id: int) -> str | None:
+        player = self.players.get(player_id)
+        return None if player is None else player.login
 
     @QtCore.pyqtSlot()
     def update_options(self) -> None:
@@ -1144,6 +1170,10 @@ class ClientWindow(FormClass, BaseClass):
 
     def checkPlayerAliases(self):
         self._alias_search_window.run()
+
+    def show_moderation_reports(self) -> None:
+        if self.me.player is not None:
+            ModerationReportsDialog(self.me.player.id, self).show()
 
     def saveWindow(self):
         util.settings.beginGroup("window")
@@ -1344,6 +1374,8 @@ class ClientWindow(FormClass, BaseClass):
 
     @QtCore.pyqtSlot(int)
     def main_tab_changed(self, curr):
+        if self.mainTabs.widget(curr) is self.playersTab and self.players_widget is None:
+            self._create_players_widget()
         self.tab_changed(self.mainTabs, curr, self._main_tab)
         self._main_tab = curr
 
@@ -1351,6 +1383,22 @@ class ClientWindow(FormClass, BaseClass):
     def vault_tab_changed(self, curr):
         self.tab_changed(self.topTabs, curr, self._vault_tab)
         self._vault_tab = curr
+
+    def _create_players_widget(self) -> None:
+        players_model = PlayersTableModel(
+            self.players, self.me, self.user_relations, self.player_colors,
+            self.avatar_downloader, self.map_preview_downloader, self.user_notes,
+        )
+        self.players_widget = PlayersWidget(
+            PlayersFilterModel(players_model, self.me, self.user_relations),
+            self.player_ctx_menu, self._game_runner, self._chatMVC.controller,
+            self._chat_model.chatters,
+        )
+        self.players_widget.private_chat_opened.connect(self._show_chat_tab)
+        self.playersTab.layout().addWidget(self.players_widget)
+
+    def _show_chat_tab(self) -> None:
+        self.mainTabs.setCurrentIndex(self.mainTabs.indexOf(self.chatTab))
 
     def view_replays(self, name: str) -> None:
         self.replays.set_player(name)

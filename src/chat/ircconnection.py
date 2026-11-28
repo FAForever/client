@@ -30,6 +30,9 @@ from src.model.chat.chatline import ChatLineType
 
 logger = logging.getLogger(__name__)
 IRC_ELEVATION = '%@~%+&'
+WHOX_TOKEN = "117"
+CAPABILITIES = ("server-time", "away-notify", "message-tags", "echo-message")
+REPLY_TAGS = ("+draft/reply", "+reply")
 
 
 class IrcLogFilter(logging.Filter):
@@ -80,10 +83,11 @@ def parse_irc_source(src: str) -> tuple[str, int, str, str | None]:
 
 
 class ChatterInfo:
-    def __init__(self, name, hostname, elevation):
+    def __init__(self, name, hostname, elevation, away: bool | None = None) -> None:
         self.name = name
         self.hostname = hostname
         self.elevation = elevation
+        self.away = away
 
 
 class IrcSignals(QObject):
@@ -95,6 +99,7 @@ class IrcSignals(QObject):
     chatter_quit = pyqtSignal(object, str)
     quit_channel = pyqtSignal(object)
     chatter_renamed = pyqtSignal(str, str)
+    chatter_away_changed = pyqtSignal(str, bool)
     new_chatter_elevation = pyqtSignal(object, object, str, str)
     new_channel_topic = pyqtSignal(object, str)
     connected = pyqtSignal()
@@ -167,6 +172,10 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
         self.reactor.socket_error.connect(self.reconnector.reconnect)
 
         self._history_asked: set[str] = set()
+        self._pending_names: dict[str, list[ChatterInfo]] = {}
+        self._awaiting_who: dict[str, dict[str, ChatterInfo]] = {}
+        self._whox = False
+        self._caps: set[str] = set()
 
         self._keepalive_timer = QTimer()
         self._keepalive_timer.setInterval(30 * 1000)
@@ -206,8 +215,22 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
         else:
             self.reconnector.reconnect()
 
-    def _enable_server_time_cap(self) -> None:
-        self.connection.send_items("CAP", "REQ", ":server-time")
+    def _request_capabilities(self) -> None:
+        for cap in CAPABILITIES:
+            self.connection.send_items("CAP", "REQ", f":{cap}")
+
+    def on_cap(self, c: ServerConnection, e: Event) -> None:
+        if len(e.arguments) < 2:
+            return
+        subcommand, caps = e.arguments[0], set(e.arguments[1].split())
+        if subcommand == "ACK":
+            self._caps |= caps
+        elif subcommand == "DEL":
+            self._caps -= caps
+
+    @property
+    def echoes_messages(self) -> bool:
+        return "echo-message" in self._caps
 
     def connect_(self, nick: str, username: str, password: str) -> bool:
         logger.info("Connecting to IRC at: %s:%d", self.host, self.port)
@@ -244,12 +267,20 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
         self.connection.topic(channel, topic)
 
     @_only_if_connected
-    def send_message(self, target: str, text: str) -> None:
-        self.connection.privmsg(target, text)
+    def send_message(self, target: str, text: str, reply_to: str | None = None) -> None:
+        if reply_to is not None and "message-tags" in self._caps:
+            self.connection.send_raw(f"@{REPLY_TAGS[0]}={reply_to} PRIVMSG {target} :{text}")
+        else:
+            self.connection.privmsg(target, text)
 
     @_only_if_connected
-    def send_action(self, target: str, text: str) -> None:
-        self.connection.action(target, text)
+    def send_action(self, target: str, text: str, reply_to: str | None = None) -> None:
+        if reply_to is not None and "message-tags" in self._caps:
+            self.connection.send_raw(
+                f"@{REPLY_TAGS[0]}={reply_to} PRIVMSG {target} :\x01ACTION {text}\x01",
+            )
+        else:
+            self.connection.action(target, text)
 
     @_only_if_connected
     def join(self, channel: str) -> None:
@@ -279,7 +310,7 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
 
     def on_welcome(self, c: ServerConnection, e: Event) -> None:
         self._keepalive_timer.start()
-        self._enable_server_time_cap()
+        self._request_capabilities()
         self._log_event(e)
         if not self._connected:
             self._connected = True
@@ -331,17 +362,57 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
         self._nickserv_identify()
 
     def on_namreply(self, c: ServerConnection, e: Event) -> None:
-        channel = ChannelID(ChannelType.PUBLIC, e.arguments[1])
         listing = e.arguments[2].split()
 
         def userdata(data):
             name = data.strip(IRC_ELEVATION)
             elevation = data[0] if data[0] in IRC_ELEVATION else ""
             hostname = ''
-            return ChatterInfo(name, hostname, elevation)
+            return ChatterInfo(name, hostname, elevation, away=False)
 
-        chatters = [userdata(user) for user in listing]
-        self.new_channel_chatters.emit(channel, chatters)
+        pending = self._pending_names.setdefault(e.arguments[1], [])
+        pending.extend(userdata(user) for user in listing)
+
+    def on_featurelist(self, c: ServerConnection, e: Event) -> None:
+        if "WHOX" in e.arguments:
+            self._whox = True
+
+    def on_endofnames(self, c: ServerConnection, e: Event) -> None:
+        channel = e.arguments[0]
+        chatters = self._pending_names.pop(channel, [])
+        if not chatters:
+            return
+        self._awaiting_who[channel] = {chatter.name: chatter for chatter in chatters}
+        if self._whox:
+            self.connection.send_items("WHO", channel, f"%tcnf,{WHOX_TOKEN}")
+        else:
+            self.connection.who(channel)
+
+    def _add_who_reply(self, channel: str, nick: str, flags: str) -> None:
+        if (chatter := self._awaiting_who.get(channel, {}).get(nick)) is not None:
+            chatter.away = flags.startswith("G")
+
+    def on_whoreply(self, c: ServerConnection, e: Event) -> None:
+        channel, _user, _host, _server, nick, flags = e.arguments[:6]
+        self._add_who_reply(channel, nick, flags)
+
+    def on_whospcrpl(self, c: ServerConnection, e: Event) -> None:
+        if len(e.arguments) < 4 or e.arguments[0] != WHOX_TOKEN:
+            return
+        _token, channel, nick, flags = e.arguments[:4]
+        self._add_who_reply(channel, nick, flags)
+
+    def on_endofwho(self, c: ServerConnection, e: Event) -> None:
+        if (chatters := self._awaiting_who.pop(e.arguments[0], None)) is not None:
+            cid = ChannelID(ChannelType.PUBLIC, e.arguments[0])
+            self.new_channel_chatters.emit(cid, list(chatters.values()))
+
+    def on_away(self, c: ServerConnection, e: Event) -> None:
+        if "!" in e.source:
+            name, away = user2name(e.source), bool(e.target)
+        else:
+            name, away = e.arguments[0], True
+        self.chatter_away_changed.emit(name, away)
 
     def on_whoisuser(self, c: ServerConnection, e: Event) -> None:
         self._log_event(e)
@@ -353,6 +424,7 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
     def on_join(self, c: ServerConnection, e: Event) -> None:
         channel = ChannelID(ChannelType.PUBLIC, e.target)
         chatter = self._event_to_chatter(e)
+        chatter.away = False
         self.channel_chatter_joined.emit(channel, chatter)
 
     def on_part(self, c: ServerConnection, e: Event) -> None:
@@ -431,30 +503,34 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
         channel_type: ChannelType,
         text: str,
         type_: ChatLineType = ChatLineType.MESSAGE,
-        timestamp: float | None = None,
+        tags: list[dict[str, str | None]] | None = None,
     ) -> None:
-        if channel_type == ChannelType.PUBLIC:
+        if channel_type == ChannelType.PUBLIC or self._is_me(chatter.name):
             channel_name = target
         else:
             channel_name = chatter.name
         chid = ChannelID(channel_type, channel_name)
-        line = ChatLine(chatter.name, text, type_, timestamp)
+        tag_values = {tag["key"]: tag["value"] for tag in tags or ()}
+        if (stamp := tag_values.get("time")) is not None:
+            timestamp = QDateTime.fromString(stamp, Qt.DateFormat.ISODate).toSecsSinceEpoch()
+        else:
+            timestamp = None
+        reply_to = next(filter(None, map(tag_values.get, REPLY_TAGS)), None)
+        line = ChatLine(
+            chatter.name, text, type_, timestamp, tag_values.get("msgid"), reply_to,
+        )
         self.new_line.emit(chid, chatter, line)
+
+    def _is_me(self, name: str) -> bool:
+        nick = self.connection.get_nickname()
+        return nick is not None and name.lower() == nick.lower()
 
     def on_pubmsg(self, c: ServerConnection, e: Event) -> None:
         chatter = self._event_to_chatter(e)
         if chatter.name.startswith("HistServ"):
             return
-        target = e.target
         text = "\n".join(e.arguments)
-
-        if len(e.tags) > 0 and e.tags[0]["key"] == "time":
-            date = QDateTime.fromString(e.tags[0]["value"], Qt.DateFormat.ISODate)
-            timestamp = date.toSecsSinceEpoch()
-        else:
-            timestamp = None
-
-        self._emit_line(chatter, target, ChannelType.PUBLIC, text, timestamp=timestamp)
+        self._emit_line(chatter, e.target, ChannelType.PUBLIC, text, tags=e.tags)
 
     def on_privnotice(self, c: ServerConnection, e: Event) -> None:
         if e.source == self.host:
@@ -475,7 +551,7 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
         else:
             channel_type = ChannelType.PRIVATE
         self._emit_line(
-            chatter, msg_target, channel_type, text, ChatLineType.NOTICE,
+            chatter, msg_target, channel_type, text, ChatLineType.NOTICE, e.tags,
         )
 
     # Parsing message to get target channel instead is non-standard.  To limit
@@ -513,7 +589,10 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
 
     def on_disconnect(self, c: ServerConnection, e: Event) -> None:
         self._connected = False
+        self._caps.clear()
         self._keepalive_timer.stop()
+        self._pending_names.clear()
+        self._awaiting_who.clear()
         self.disconnected.emit()
         message = e.arguments[0]
         logger.info("Disconnected from chat: %s", message)
@@ -521,7 +600,7 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
     def on_privmsg(self, c: ServerConnection, e: Event) -> None:
         chatter = self._event_to_chatter(e)
         text = "\n".join(e.arguments)
-        self._emit_line(chatter, None, ChannelType.PRIVATE, text)
+        self._emit_line(chatter, e.target, ChannelType.PRIVATE, text, tags=e.tags)
 
     def on_action(self, c: ServerConnection, e: Event) -> None:
         chatter = self._event_to_chatter(e)
@@ -531,7 +610,7 @@ class IrcConnection(SimpleIRCClient, IrcSignals):
             chtype = ChannelType.PUBLIC
         else:
             chtype = ChannelType.PRIVATE
-        self._emit_line(chatter, target, chtype, text, ChatLineType.ACTION)
+        self._emit_line(chatter, target, chtype, text, ChatLineType.ACTION, e.tags)
 
     def on_nosuchnick(self, c: ServerConnection, e: Event) -> None:
         self._nickserv_register()

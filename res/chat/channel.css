@@ -94,3 +94,18 @@ a {
 a.game_link {
 	color "{{ colors['url'] }}"
 }
+
+.col_date {
+	color: "{{ colors['default'] }}";
+	text-align: center;
+	font-weight: bold;
+}
+
+.col_reply {
+	font-size: small;
+}
+
+.col_reply a {
+	color: #8c8c8c;
+	text-decoration: none;
+}

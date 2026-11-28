@@ -11,7 +11,7 @@ env:
   ICE_ADAPTER_VERSION: 3.3.12
   BUILD_VERSION: ${{ github.event.inputs.version }}
   PYTHON_VERSION: 3.15
-  ZIG_VERSION: 0.17.0
+  ZIG_VERSION: 0.17.1
   JAVA_DISTRIBUTION: "oracle"
   JAVA_VERSION: 25
 
@@ -70,13 +70,17 @@ jobs:
           Write-Host "INCLUDEPY=$INCLUDEPY"
           $SYSLIBPY = "python" + "${{ env.PYTHON_VERSION }}".Replace(".", "")
           Write-Host "SYSLIBPY=$SYSLIBPY"
-          zig build -Dsyslibpy="$SYSLIBPY" -Dincludepy="$INCLUDEPY" -Dlibpy="$LIBPY" -Drelease=true
+          zig build -Dsyslibpy="$SYSLIBPY" -Dincludepy="$INCLUDEPY" -Dlibpy="$LIBPY" -Drelease=true -Dcpu=baseline
           move zig-out/bin/zigfafreplay.dll ../../../zigfafreplay.pyd
 
 
       - name: Shrink scipy dependency
         run: |
           python minimize_scipy.py -d scipy_ndimage
+
+      - name: Compile UI files
+        run: |
+          python compile_ui.py -d compiled_res
 
       - name: Build application
         run: |
@@ -172,12 +176,16 @@ jobs:
           INCLUDEPY=$(python3 -c "import sysconfig; print(sysconfig.get_config_var('INCLUDEPY'))")
           echo "INCLUDEPY=$INCLUDEPY"
           echo "SYSLIBPY=$SYSLIBPY"
-          zig build -Dsyslibpy="python3" -Dincludepy="$INCLUDEPY" -Dlibpy="$LIBPY" -Drelease=true
+          zig build -Dsyslibpy="python3" -Dincludepy="$INCLUDEPY" -Dlibpy="$LIBPY" -Drelease=true -Dcpu=baseline
           mv zig-out/lib/libzigfafreplay.so ../../../zigfafreplay.so
 
       - name: Shrink scipy dependency
         run: |
           python3 minimize_scipy.py -d scipy_ndimage
+
+      - name: Compile UI files
+        run: |
+          python3 compile_ui.py -d compiled_res
 
       - name: Build application
         run: |
