@@ -1,34 +1,29 @@
 import sys
 from typing import NamedTuple
-from typing import Protocol
+
+from src.config import Settings
 
 
-class IceAdapterPlatformOptions(Protocol):
-    def name(self) -> str: ...
-    def extension(self) -> str: ...
+class IceAdapterPlatformOptions(NamedTuple):
+    prefix: str
+    windows: str
+    linux: str
+
+    def suffix(self) -> str:
+        return self.windows if sys.platform == "win32" else self.linux
+
+    def matches(self, filename: str) -> bool:
+        return filename.startswith(self.prefix) and filename.endswith(self.suffix())
 
 
-class GoIceAdapterPlatformOptions(NamedTuple):
-    windows: str = "windows-amd64"
-    linux: str = "linux-amd64"
-
-    def name(self) -> str:
-        if sys.platform == "win32":
-            return self.windows
-        return self.linux
-
-    def extension(self) -> str:
-        return ".exe" if sys.platform == "win32" else ""
+ICE_ADAPTERS = {
+    "java": IceAdapterPlatformOptions("faf-ice-adapter", "win.jar", "linux.jar"),
+    "go": IceAdapterPlatformOptions("faf-pioneer", "windows-amd64.exe", "linux-amd64"),
+    "cpp": IceAdapterPlatformOptions("juice-ice-adapter", "windows.exe", "linux"),
+}
 
 
-class JavaIceAdapterPlatformOptions(NamedTuple):
-    windows: str = "win"
-    linux: str = "linux"
-
-    def name(self) -> str:
-        if sys.platform == "win32":
-            return self.windows
-        return self.linux
-
-    def extension(self) -> str:
-        return ".jar"
+def forced_version(kind: str) -> str:
+    if Settings.get(f"iceadapter/force_{kind}_version", False, type=bool):
+        return Settings.get(f"iceadapter/{kind}_version", "")
+    return ""

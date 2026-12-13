@@ -62,6 +62,7 @@ default_values = {
     'vault/rules_url': 'https://wiki.{host}/en/Development/Vault/Rules',
     'JAVA_ICE_ADAPTER_RELEASE_URL': 'https://api.github.com/repos/faforever/java-ice-adapter/releases',  # noqa: E501
     'GO_ICE_ADAPTER_RELEASE_URL': 'https://api.github.com/repos/faforever/faf-pioneer/releases',
+    'CPP_ICE_ADAPTER_RELEASE_URL': 'https://api.github.com/repos/faforever/juice-ice-adapter/releases',  # noqa: E501
     'FORUMS_URL': 'https://forums.faforever.com/',
     'WEBSITE_URL': 'https://www.{host}',
     # FIXME - temporary address below

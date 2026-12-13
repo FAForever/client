@@ -48,6 +48,8 @@ class OptionsDialog(FormClass, BaseClass):
         CACHE = 5
         IMPORT = 6
 
+    ICE_ADAPTER_KINDS = ("java", "go", "cpp")
+
     def __init__(
         self,
         parent: QWidget | None,
@@ -283,6 +285,8 @@ class OptionsDialog(FormClass, BaseClass):
         self.lineJavaVersion.textChanged.connect(self.enable_apply_button)
         self.goVersionBox.toggled.connect(self.enable_apply_button)
         self.lineGoVersion.textChanged.connect(self.enable_apply_button)
+        self.cppVersionBox.toggled.connect(self.enable_apply_button)
+        self.lineCppVersion.textChanged.connect(self.enable_apply_button)
         self.checkConsentLogSharing.toggled.connect(self.enable_apply_button)
         self.comboForceRelay.currentIndexChanged.connect(self.enable_apply_button)
 
@@ -422,7 +426,8 @@ class OptionsDialog(FormClass, BaseClass):
 
     def load_ice_adapter_options(self) -> None:
         with Settings.group("iceadapter") as group:
-            self.comboAdapterSelection.setCurrentIndex(group.value("kind", "java") != "java")
+            kind = group.value("kind", "java")
+            self.comboAdapterSelection.setCurrentIndex(self.ICE_ADAPTER_KINDS.index(kind))
             self.javaInfoWindowBox.setChecked(group.value("info_window", True, type=bool))
             self.spinJavaWindowLaunchDelay.setValue(group.value("delay_ui_seconds", 10, type=int))
             self.javaVersionBox.setChecked(group.value("force_java_version", False, type=bool))
@@ -432,6 +437,8 @@ class OptionsDialog(FormClass, BaseClass):
             self.checkConsentLogSharing.setChecked(
                 group.value("consent_log_sharing", False, type=bool),
             )
+            self.cppVersionBox.setChecked(group.value("force_cpp_version", False, type=bool))
+            self.lineCppVersion.setText(group.value("cpp_version", ""))
             force_relay = IceAdapterProcess.ForceRelay(group.value("force_relay", "auto"))
             self.comboForceRelay.setCurrentIndex(
                 list(IceAdapterProcess.ForceRelay).index(force_relay),
@@ -554,13 +561,16 @@ class OptionsDialog(FormClass, BaseClass):
 
     def save_ice_adapter_options(self) -> None:
         with Settings.group("iceadapter") as group:
-            group.setValue("kind", ["java", "go"][self.comboAdapterSelection.currentIndex()])
+            kind = self.ICE_ADAPTER_KINDS[self.comboAdapterSelection.currentIndex()]
+            group.setValue("kind", kind)
             group.setValue("info_window", self.javaInfoWindowBox.isChecked())
             group.setValue("delay_ui_seconds", self.spinJavaWindowLaunchDelay.value())
             group.setValue("force_java_version", self.javaVersionBox.isChecked())
             group.setValue("java_version", self.lineJavaVersion.text())
             group.setValue("force_go_version", self.goVersionBox.isChecked())
             group.setValue("go_version", self.lineGoVersion.text())
+            group.setValue("force_cpp_version", self.cppVersionBox.isChecked())
+            group.setValue("cpp_version", self.lineCppVersion.text())
             group.setValue("consent_log_sharing", self.checkConsentLogSharing.isChecked())
             group.setValue(
                 "force_relay",
