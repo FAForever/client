@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import QDialogButtonBox
 from PyQt6.QtWidgets import QFileDialog
 from PyQt6.QtWidgets import QInputDialog
 from PyQt6.QtWidgets import QLineEdit
+from PyQt6.QtWidgets import QListWidgetItem
 from PyQt6.QtWidgets import QMessageBox
 from PyQt6.QtWidgets import QStyleFactory
 from PyQt6.QtWidgets import QWidget
@@ -239,6 +240,7 @@ class OptionsDialog(FormClass, BaseClass):
         self.checkProgramUpdates.toggled.connect(self.enable_apply_button)
         self.comboUpdateChannel.currentIndexChanged.connect(self.enable_apply_button)
         self.checkOldReleases.toggled.connect(self.enable_apply_button)
+        self.hideTabsList.itemSelectionChanged.connect(self.enable_apply_button)
 
         self.checkColoredNames.toggled.connect(self.enable_apply_button)
         self.checkFriendsOnTop.toggled.connect(self.enable_apply_button)
@@ -308,6 +310,13 @@ class OptionsDialog(FormClass, BaseClass):
 
         self.hideChattersList.addItems(elem.name.title() for elem in ChatterLayoutElements)
 
+        main_tabs = self.parent().mainTabs
+        for tab in self.parent().hideable_tabs:
+            index = main_tabs.indexOf(tab)
+            item = QListWidgetItem(main_tabs.tabIcon(index), main_tabs.tabText(index))
+            item.setData(Qt.ItemDataRole.UserRole, tab.objectName())
+            self.hideTabsList.addItem(item)
+
     def load_options(self) -> None:
         self.load_general_options()
         self.load_chat_options()
@@ -343,6 +352,11 @@ class OptionsDialog(FormClass, BaseClass):
                 group.value("branch", UpdateChannel.Prerelease.name),
             )
             self.checkOldReleases.setChecked(group.value("downgrade", False, type=bool))
+
+        hidden_tabs = Settings.get_list("client/hidden_tabs", default=[])
+        for row in range(self.hideTabsList.count()):
+            item = self.hideTabsList.item(row)
+            item.setSelected(item.data(Qt.ItemDataRole.UserRole) in hidden_tabs)
 
     def load_chat_options(self) -> None:
         self.lconfig.load_data()
@@ -489,6 +503,11 @@ class OptionsDialog(FormClass, BaseClass):
             group.setValue("autocheck", self.checkProgramUpdates.isChecked())
             group.setValue("branch", self.comboUpdateChannel.currentText())
             group.setValue("downgrade", self.checkOldReleases.isChecked())
+
+        Settings.set(
+            "client/hidden_tabs",
+            [item.data(Qt.ItemDataRole.UserRole) for item in self.hideTabsList.selectedItems()],
+        )
 
     def save_chat_options(self) -> None:
         with Settings.group("chat") as group:

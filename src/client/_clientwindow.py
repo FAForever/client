@@ -401,6 +401,9 @@ class ClientWindow(FormClass, BaseClass):
         )
         self._update_tools.mandatory_update_aborted.connect(self.close)
 
+        self.hideable_tabs = (
+            self.playersTab, self.coopTab, self.ladderTab, self.unitdbTab, self.vaultsTab,
+        )
         self.options = OptionsDialog(
             self,
             self._update_tools,
@@ -863,6 +866,7 @@ class ClientWindow(FormClass, BaseClass):
         # something useful in them.
         self.mainTabs.removeTab(self.mainTabs.indexOf(self.tutorialsTab))
         self.mainTabs.removeTab(self.mainTabs.indexOf(self.tourneyTab))
+        self._apply_hidden_tabs()
 
         self.mainTabs.setCurrentIndex(self.mainTabs.indexOf(self.whatNewTab))
 
@@ -1107,6 +1111,11 @@ class ClientWindow(FormClass, BaseClass):
         self.actionCheckPlayerAliases.triggered.connect(self.checkPlayerAliases)
         self.actionModerationReports.triggered.connect(self.show_moderation_reports)
 
+    def _apply_hidden_tabs(self) -> None:
+        hidden = config.Settings.get_list("client/hidden_tabs", default=[])
+        for tab in self.hideable_tabs:
+            self.mainTabs.setTabVisible(self.mainTabs.indexOf(tab), tab.objectName() not in hidden)
+
     def _player_login_by_id(self, player_id: int) -> str | None:
         player = self.players.get(player_id)
         return None if player is None else player.login
@@ -1118,6 +1127,7 @@ class ClientWindow(FormClass, BaseClass):
             config.Settings.set('user/refreshToken', self.refresh_token)
 
         self._chat_config.load_settings()
+        self._apply_hidden_tabs()
 
         with config.Settings.group("chat") as group:
             announce_games = group.value("opengames")

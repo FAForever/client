@@ -261,6 +261,32 @@
              </widget>
             </item>
             <item>
+             <widget class="QGroupBox" name="mainTabsBox">
+              <property name="title">
+               <string>Main tabs</string>
+              </property>
+              <layout class="QVBoxLayout" name="mainTabsBoxLayout">
+               <item>
+                <widget class="QLabel" name="labelHideTabs">
+                 <property name="text">
+                  <string>Hide tabs:</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QListWidget" name="hideTabsList">
+                 <property name="selectionMode">
+                  <enum>QAbstractItemView::SelectionMode::MultiSelection</enum>
+                 </property>
+                 <property name="uniformItemSizes">
+                  <bool>true</bool>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </widget>
+            </item>
+            <item>
              <widget class="QGroupBox" name="checkFileLog">
               <property name="title">
                <string>&amp;Log Files</string>
@@ -2316,6 +2342,7 @@ Folders with favourite maps remain untouched</string>
   <tabstop>checkUseCustomTheme</tabstop>
   <tabstop>lineCustomThemeFile</tabstop>
   <tabstop>buttonBrowseThemeFile</tabstop>
+  <tabstop>hideTabsList</tabstop>
   <tabstop>checkFileLog</tabstop>
   <tabstop>lineFileLogPath</tabstop>
   <tabstop>buttonBrowseLogPath</tabstop>
