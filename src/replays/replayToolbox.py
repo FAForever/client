@@ -286,10 +286,8 @@ class ReplayToolboxHandler:
             )
             return
 
-        self._w.advSearchInfoLabel.setText(self.widgetHandler.searchInfo)
         self._w.advSearchInfoLabel.setVisible(True)
         self._w.searchInfoLabel.setVisible(False)
-        self.widgetHandler.searching = True
 
         parameters = self.widgetHandler.defaultSearchParams.copy()
         parameters["page[size]"] = self._w.advQuantity.value()
@@ -299,10 +297,7 @@ class ReplayToolboxHandler:
         if filters:
             parameters["filter"] = filters
 
-        self.widgetHandler.apiConnector.get_parsed(
-            parameters, self.widgetHandler.process_replays_data,
-        )
-        self.widgetHandler.timer.start(90000)
+        self.widgetHandler.search(parameters)
 
     def prepareFilters(self):
         finalFilters = []

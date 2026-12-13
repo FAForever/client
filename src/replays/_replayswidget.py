@@ -23,6 +23,7 @@ from src import client
 from src import fa
 from src import util
 from src.api.ApiAccessors import ParsedDataApiResponse
+from src.api.ApiBase import QueryOptions
 from src.api.models.Leaderboard import Leaderboard
 from src.api.replaysapi import ReplaysApiConnector
 from src.api.stats_api import LeaderboardApiConnector
@@ -901,9 +902,12 @@ class ReplayVaultWidgetHandler:
         self.showLatest = True
         self.searching = False
         self.searchInfo = "Searching..."
-        self.defaultSearchParams = {
-            "page[number]": 1,
+        self.search_params: QueryOptions = {}
+        self.page = 1
+        self.total_pages = 0
+        self.defaultSearchParams: dict[str, str | float] = {
             "page[size]": 100,
+            "page[totals]": "yes",
             "sort": "-startTime",
             "include": (
                 "featuredMod,mapVersion,mapVersion.map,playerStats,"
@@ -937,6 +941,9 @@ class ReplayVaultWidgetHandler:
         _w.hideUnrCheckbox.stateChanged.connect(self.hideUnrCheckboxchange)
         _w.RefreshResetButton.pressed.connect(self.resetRefreshPressed)
         _w.markWatchedCheckbox.checkStateChanged.connect(self.mark_watched_change)
+        _w.prevPageButton.clicked.connect(lambda: self.request_page(self.page - 1))
+        _w.nextPageButton.clicked.connect(lambda: self.request_page(self.page + 1))
+        _w.pageBox.editingFinished.connect(self.on_page_box_edited)
 
         _w.detailsButton.clicked.connect(self.show_replay_details)
         _w.detailsButton.setVisible(False)
@@ -1048,12 +1055,8 @@ class ReplayVaultWidgetHandler:
             exactPlayerName,
         )
 
-        # """ search for some replays """
-        self._w.onlineTree.clear()
-        self._w.searchInfoLabel.setText(self.searchInfo)
         self._w.searchInfoLabel.setVisible(True)
         self._w.advSearchInfoLabel.setVisible(False)
-        self.searching = True
 
         parameters = self.defaultSearchParams.copy()
         parameters["page[size]"] = w.quantity.value()
@@ -1061,12 +1064,41 @@ class ReplayVaultWidgetHandler:
         if filters:
             parameters["filter"] = filters
 
+        self.search(parameters)
+
+    def search(self, parameters: QueryOptions) -> None:
+        self.search_params = parameters
+        self.total_pages = 0
+        self.request_page(1)
+
+    def request_page(self, page: int) -> None:
+        if self.searching or page < 1:
+            return
+        self.page = page
+        self.searching = True
+        self._w.onlineTree.clear()
+        self._w.searchInfoLabel.setText(self.searchInfo)
+        self._w.advSearchInfoLabel.setText(self.searchInfo)
+        self.update_page_controls(enabled=False)
+        query: QueryOptions = {**self.search_params, "page[number]": page}
         self.apiConnector.get_parsed(
-            parameters,
+            query,
             self.process_replays_data,
             self.on_api_request_error,
         )
         self.timer.start(90000)
+
+    def on_page_box_edited(self) -> None:
+        if (page := self._w.pageBox.value()) != self.page:
+            self.request_page(page)
+
+    def update_page_controls(self, enabled: bool) -> None:
+        self._w.prevPageButton.setEnabled(enabled and self.page > 1)
+        self._w.nextPageButton.setEnabled(enabled and self.page < self.total_pages)
+        self._w.pageBox.setEnabled(enabled)
+        self._w.pageBox.setMaximum(max(self.total_pages, self.page))
+        self._w.pageBox.setValue(self.page)
+        self._w.totalPagesLabel.setText(f"of {self.total_pages}" if self.total_pages else "")
 
     def prepareFilters(
         self,
@@ -1106,8 +1138,9 @@ class ReplayVaultWidgetHandler:
                 f'mapVersion.map.displayName=="*{mapName}*"',
             )
 
+        exact_player = bool(playerName) and (self.match_username or exactPlayerName)
         if playerName:
-            if self.match_username or exactPlayerName:
+            if exact_player:
                 filters.append(
                     f'playerStats.player.login=="{playerName}"',
                 )
@@ -1124,7 +1157,7 @@ class ReplayVaultWidgetHandler:
         if timePeriod:
             filters.append(f'startTime=ge="{timePeriod[0]}"')
             filters.append(f'startTime=le="{timePeriod[1]}"')
-        elif len(filters) > 0:
+        elif len(filters) > 0 and not exact_player:
             months = 3
             if playerName:
                 months = 6
@@ -1305,6 +1338,8 @@ class ReplayVaultWidgetHandler:
     def on_api_request_error(self, reply: QNetworkReply) -> None:
         self.stopSearchVault()
         self._w.searchInfoLabel.setText(reply.errorString())
+        self._w.advSearchInfoLabel.setText(reply.errorString())
+        self.update_page_controls(enabled=True)
 
     def process_replays_data(self, message: ParsedDataApiResponse) -> None:
         self.stopSearchVault()
@@ -1317,6 +1352,8 @@ class ReplayVaultWidgetHandler:
                 self.onlineReplays[uid] = ReplayItem(uid, self._w)
             self.onlineReplays[uid].update(replay_item, self.client)
         self.update_online_tree()
+        self.total_pages = max(message["meta"]["page"].get("totalPages", self.page), 1)
+        self.update_page_controls(enabled=True)
 
         if len(message["data"]) == 0:
             self._w.searchInfoLabel.setText("No replays found")
