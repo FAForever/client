@@ -16,6 +16,7 @@ class GPGNetForwarder(QObject):
     """
 
     failed = pyqtSignal(str)
+    adapter_connected = pyqtSignal()
 
     RETRY_INTERVAL_MS = 250
     MAX_CONNECT_ATTEMPTS = 80
@@ -95,6 +96,7 @@ class GPGNetForwarder(QObject):
         if self._pending:
             self._adapter.write(bytes(self._pending))
             self._pending.clear()
+        self.adapter_connected.emit()
 
     def _on_adapter_error(self, error: QAbstractSocket.SocketError) -> None:
         assert self._adapter is not None

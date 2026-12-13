@@ -1464,6 +1464,7 @@ class ClientWindow(FormClass, BaseClass):
             self.game_session.ready.connect(self.launch_game)
             self.game_session.ice_poll_started.connect(self.on_ice_poll_started)
             self.game_session.ice_poll_finished.connect(self.on_ice_poll_finished)
+            self.game_session.launch_finished.connect(self.on_game_launch_finished)
         elif self.game_session.game_uid is not None:
             self.lobby_connection.send({
                 'command': 'restore_game_session',
@@ -1830,3 +1831,7 @@ class ClientWindow(FormClass, BaseClass):
 
     def on_ice_poll_finished(self) -> None:
         self.labelStatusBarInfo.setText("Launching ICE Adapter...")
+
+    def on_game_launch_finished(self) -> None:
+        self.labelStatusBarInfo.setText("")
+        self.labelStatusBarInfo.hide()

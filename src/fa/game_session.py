@@ -45,6 +45,7 @@ class GameSession(QObject):
     game_launched = pyqtSignal(object)
     ice_poll_started = pyqtSignal()
     ice_poll_finished = pyqtSignal()
+    launch_finished = pyqtSignal()
 
     def __init__(self, player_id: int, player_login: str) -> None:
         QObject.__init__(self)
@@ -93,6 +94,7 @@ class GameSession(QObject):
         self.lobby_mode = init_mode
         self.gpg_forwarder = GPGNetForwarder(logger, self)
         self.gpg_forwarder.failed.connect(self.abort_launch)
+        self.gpg_forwarder.adapter_connected.connect(self.launch_finished.emit)
         game_port = self.gpg_forwarder.listen()
         if not game_port:
             self.abort_launch("Could not open a port for the game's GPGNet connection")
@@ -186,6 +188,8 @@ class GameSession(QObject):
     def close_ice_adapter(self) -> None:
         self.gpg_server.close()
         if self.gpg_forwarder:
+            if not self.gpg_forwarder.bridged:
+                self.launch_finished.emit()
             self.gpg_forwarder.close()
             self.gpg_forwarder.deleteLater()
             self.gpg_forwarder = None
