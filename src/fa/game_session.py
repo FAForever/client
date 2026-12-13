@@ -4,6 +4,7 @@ from typing import Any
 
 from PyQt6.QtCore import QObject
 from PyQt6.QtCore import QProcess
+from PyQt6.QtCore import QTimer
 from PyQt6.QtCore import pyqtSignal
 
 from src import client
@@ -12,9 +13,11 @@ from src.connectivity.IceAdapterClient import IceAdapterClient
 from src.connectivity.IceAdapterManager import IceAdapterManager
 from src.connectivity.IceAdapterProcess import IceAdapterProcess
 from src.connectivity.IceServersPoller import IceServersPoller
+from src.connectivity.relay.GPGNetForwarder import GPGNetForwarder
 from src.connectivity.relay.GPGNetServer import GPGNetServer
 from src.connectivity.relay.GPGProtocol import LobbyInitMode
 from src.fa.game_process import instance as game_process_instance
+from src.qt.utils import critical_msgbox
 from src.qt.utils import tcp_server
 
 logger = logging.getLogger(__name__)
@@ -75,9 +78,11 @@ class GameSession(QObject):
         self.ice_adapter_process = None
         self.ice_adapter_client = None
         self.ice_servers_poller = None
+        self.gpg_forwarder: GPGNetForwarder | None = None
 
         self.ice_adapter_manager = IceAdapterManager(self)
         self.ice_adapter_manager.done.connect(self.on_ice_version_set)
+        self.ice_adapter_manager.failed.connect(self.abort_launch)
 
     def start_ice_adapter(
         self,
@@ -86,11 +91,19 @@ class GameSession(QObject):
     ) -> None:
         self.game_uid = game_uid
         self.lobby_mode = init_mode
+        self.gpg_forwarder = GPGNetForwarder(logger, self)
+        self.gpg_forwarder.failed.connect(self.abort_launch)
+        game_port = self.gpg_forwarder.listen()
+        if not game_port:
+            self.abort_launch("Could not open a port for the game's GPGNet connection")
+            return
+        self.ready.emit(game_port)
         self.ice_adapter_manager.get_releases()
 
     def on_ice_version_set(self) -> None:
         assert self.game_uid is not None
         self.ice_servers_poller = IceServersPoller(self.game_uid)
+        self.ice_servers_poller.failed.connect(self.abort_launch)
         if self.ice_adapter_manager.adapter_kind in ("java", "cpp"):
             self.ice_servers_poller.ice_servers_received.connect(self.start_bridged_process)
             self.ice_servers_poller.ice_servers_received.connect(self.ice_poll_finished.emit)
@@ -112,12 +125,15 @@ class GameSession(QObject):
             ),
         )
         self._relay_port = self.ice_adapter_process.gpg_port()
+        process = self.ice_adapter_process.ice_adapter_process
+        process.errorOccurred.connect(self._on_ice_process_error)
+        process.finished.connect(self._on_ice_process_finished)
         self.ice_adapter_process.start()
 
     def start_standalone_process(self) -> None:
         ice_port = self.gpg_server.start(self.lobby_mode)
         self._start_ice_process(ice_port)
-        self.ready.emit(self._relay_port)
+        self._bridge_game_to_adapter()
 
     def start_bridged_process(self) -> None:
         with tcp_server() as server:
@@ -137,14 +153,49 @@ class GameSession(QObject):
         self.ice_adapter_client.statusChanged.disconnect(self.on_bridged_process_started)
         self.set_ice_servers()
         self.set_lobby_init_mode()
-        self.ready.emit(self._relay_port)
+        self._bridge_game_to_adapter()
+
+    def _bridge_game_to_adapter(self) -> None:
+        if self.gpg_forwarder is not None:
+            self.gpg_forwarder.bridge_to(self._relay_port)
+
+    def _on_ice_process_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self.abort_launch(f"Could not start the ICE adapter: {error.name}")
+
+    def _on_ice_process_finished(self, code: int, status: QProcess.ExitStatus) -> None:
+        # IceAdapterProcess already told the user about a crash or an error code
+        notify = status == QProcess.ExitStatus.NormalExit and code == 0
+        self.abort_launch(f"ICE adapter exited with code {code}", notify=notify)
+
+    def abort_launch(self, reason: str, *, notify: bool = True) -> None:
+        if (forwarder := self.gpg_forwarder) is None or forwarder.bridged:
+            return
+        # deferred so that the object whose signal got us here isn't deleted while emitting it
+        QTimer.singleShot(0, lambda: self._abort_launch(forwarder, reason, notify))
+
+    def _abort_launch(self, forwarder: GPGNetForwarder, reason: str, notify: bool) -> None:
+        if self.gpg_forwarder is not forwarder or forwarder.bridged:
+            return
+        logger.error("Aborting game launch: %s", reason)
+        self.close_ice_adapter()
+        self._process.kill_if_running()
+        if notify:
+            critical_msgbox(None, "Game launch failed", reason)
 
     def close_ice_adapter(self) -> None:
         self.gpg_server.close()
+        if self.gpg_forwarder:
+            self.gpg_forwarder.close()
+            self.gpg_forwarder.deleteLater()
+            self.gpg_forwarder = None
         if self.ice_adapter_client:
             self.ice_adapter_client.close()
             self.ice_adapter_client = None
         if self.ice_adapter_process:
+            process = self.ice_adapter_process.ice_adapter_process
+            process.errorOccurred.disconnect(self._on_ice_process_error)
+            process.finished.disconnect(self._on_ice_process_finished)
             self.ice_adapter_process.close()
             self.ice_adapter_process = None
         self._relay_port = 0

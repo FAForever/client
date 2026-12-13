@@ -26,6 +26,7 @@ class IceAdapterManager(QObject):
     _logger: ClassVar[logging.Logger]
 
     done = pyqtSignal()
+    failed = pyqtSignal(str)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -56,6 +57,7 @@ class IceAdapterManager(QObject):
                 reply.url().url(),
                 reply.errorString(),
             )
+            self.failed.emit(f"Could not get ICE adapter releases: {reply.errorString()}")
             return
         releases = json.loads(reply.readAll().data())
 
@@ -74,6 +76,8 @@ class IceAdapterManager(QObject):
                     Settings.set(f"iceadapter/{self.adapter_kind}_latest", release["tag_name"])
                 self.done.emit()
                 return
+
+        self.failed.emit("No usable ICE adapter release found")
 
     def download_if_necessary(self, assets: list[dict[str, Any]]) -> bool:
         for asset in assets:

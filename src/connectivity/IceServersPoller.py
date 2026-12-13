@@ -9,6 +9,7 @@ from src.api.ApiAccessors import ApiAccessor
 
 class IceServersPoller(QObject):
     ice_servers_received = pyqtSignal()
+    failed = pyqtSignal(str)
 
     def __init__(self, game_uid: int) -> None:
         super().__init__()
@@ -21,6 +22,7 @@ class IceServersPoller(QObject):
         self._api_accessor.get(
             f"/ice/session/game/{self._game_uid}",
             self.handle_ice_servers,
+            lambda reply: self.failed.emit(f"Could not get ICE servers: {reply.errorString()}"),
         )
 
     def handle_ice_servers(self, message: dict[str, Any]) -> None:
