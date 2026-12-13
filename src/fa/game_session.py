@@ -91,13 +91,13 @@ class GameSession(QObject):
     def on_ice_version_set(self) -> None:
         assert self.game_uid is not None
         self.ice_servers_poller = IceServersPoller(self.game_uid)
-        if self.ice_adapter_manager.adapter_kind == "java":
-            self.ice_servers_poller.ice_servers_received.connect(self.start_java_process)
+        if self.ice_adapter_manager.adapter_kind in ("java", "cpp"):
+            self.ice_servers_poller.ice_servers_received.connect(self.start_bridged_process)
             self.ice_servers_poller.ice_servers_received.connect(self.ice_poll_finished.emit)
             self.ice_poll_started.emit()
             self.ice_servers_poller.request_ice_servers()
         else:
-            self.start_go_process()
+            self.start_standalone_process()
 
     def _start_ice_process(self, ice_port: int) -> None:
         assert self.game_uid is not None
@@ -114,27 +114,27 @@ class GameSession(QObject):
         self._relay_port = self.ice_adapter_process.gpg_port()
         self.ice_adapter_process.start()
 
-    def start_go_process(self) -> None:
+    def start_standalone_process(self) -> None:
         ice_port = self.gpg_server.start(self.lobby_mode)
         self._start_ice_process(ice_port)
         self.ready.emit(self._relay_port)
 
-    def start_java_process(self) -> None:
+    def start_bridged_process(self) -> None:
         with tcp_server() as server:
             ice_port = server.serverPort()
         self._start_ice_process(ice_port)
         assert self.ice_adapter_process is not None
         self.ice_adapter_client = IceAdapterClient(game_session=self, logger=logger)
-        self.ice_adapter_client.statusChanged.connect(self.on_java_process_started)
+        self.ice_adapter_client.statusChanged.connect(self.on_bridged_process_started)
         self.ice_adapter_client.connect_("127.0.0.1", self.ice_adapter_process.port())
 
-    def on_java_process_started(self, status: dict[str, Any]) -> None:
+    def on_bridged_process_started(self, status: dict[str, Any]) -> None:
         logger.info(
             "ICE adapter started an listening on port %d for GPGNet connections",
             self._relay_port,
         )
         assert self.ice_adapter_client is not None
-        self.ice_adapter_client.statusChanged.disconnect(self.on_java_process_started)
+        self.ice_adapter_client.statusChanged.disconnect(self.on_bridged_process_started)
         self.set_ice_servers()
         self.set_lobby_init_mode()
         self.ready.emit(self._relay_port)

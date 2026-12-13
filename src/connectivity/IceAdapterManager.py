@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import stat
+import sys
 from typing import Any
 from typing import ClassVar
 
@@ -12,8 +14,8 @@ from PyQt6.QtNetwork import QNetworkReply
 from PyQt6.QtNetwork import QNetworkRequest
 
 from src.config import Settings
-from src.connectivity.IceAdapterPlatformOptions import GoIceAdapterPlatformOptions
-from src.connectivity.IceAdapterPlatformOptions import JavaIceAdapterPlatformOptions
+from src.connectivity.IceAdapterPlatformOptions import ICE_ADAPTERS
+from src.connectivity.IceAdapterPlatformOptions import forced_version
 from src.decorators import with_logger
 from src.util import ICE_ADAPTER_DIR
 from src.vaults.dialogs import download_file
@@ -36,25 +38,16 @@ class IceAdapterManager(QObject):
 
     @property
     def forced_version(self) -> str:
-        return Settings.get(f"iceadapter/{self.adapter_kind}_version", "")
+        return forced_version(self.adapter_kind)
 
     @property
     def latest_version(self) -> str:
         return Settings.get(f"iceadapter/{self.adapter_kind}_latest", "")
 
     def get_releases(self) -> None:
-        if self.adapter_kind == "java":
-            url_str = Settings.get("JAVA_ICE_ADAPTER_RELEASE_URL", "")
-        else:
-            url_str = Settings.get("GO_ICE_ADAPTER_RELEASE_URL", "")
+        url_str = Settings.get(f"{self.adapter_kind.upper()}_ICE_ADAPTER_RELEASE_URL", "")
         req = QNetworkRequest(QUrl(url_str))
         self.nam.get(req)
-
-    def platform_name(self) -> str:
-        if self.adapter_kind == "java":
-            return JavaIceAdapterPlatformOptions().name()
-        else:
-            return GoIceAdapterPlatformOptions().name()
 
     def on_releases_received(self, reply: QNetworkReply) -> None:
         if reply.error() != reply.NetworkError.NoError:
@@ -84,11 +77,15 @@ class IceAdapterManager(QObject):
 
     def download_if_necessary(self, assets: list[dict[str, Any]]) -> bool:
         for asset in assets:
-            if self.platform_name() in asset["name"]:
+            if ICE_ADAPTERS[self.adapter_kind].matches(asset["name"]):
                 url = asset["browser_download_url"]
                 filename = os.path.basename(url)
-                if not os.path.exists(os.path.join(ICE_ADAPTER_DIR, filename)):
-                    return download_file(url, ICE_ADAPTER_DIR, filename, "Tool", silent=False)
+                path = os.path.join(ICE_ADAPTER_DIR, filename)
+                if not os.path.exists(path):
+                    if not download_file(url, ICE_ADAPTER_DIR, filename, "Tool", silent=False):
+                        return False
+                if sys.platform != "win32":
+                    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
                 return True
         else:
             return False

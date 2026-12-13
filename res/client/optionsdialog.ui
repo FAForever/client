@@ -1412,6 +1412,11 @@ Folders with favourite maps remain untouched</string>
                   <string>Go ICE Adapter (Pioneer)</string>
                  </property>
                 </item>
+                <item>
+                 <property name="text">
+                  <string>C++ ICE Adapter (Juice)</string>
+                 </property>
+                </item>
                </widget>
               </item>
               <item>
@@ -1599,6 +1604,69 @@ Folders with favourite maps remain untouched</string>
              </widget>
             </item>
             <item>
+             <widget class="QGroupBox" name="groupBox_5">
+              <property name="title">
+               <string>C++ ICE Adapter (Juice)</string>
+              </property>
+              <layout class="QVBoxLayout" name="verticalLayout_38">
+               <item>
+                <widget class="QGroupBox" name="cppVersionBox">
+                 <property name="title">
+                  <string>Use Specific Version</string>
+                 </property>
+                 <property name="checkable">
+                  <bool>true</bool>
+                 </property>
+                 <layout class="QVBoxLayout" name="verticalLayout_39">
+                  <item>
+                   <widget class="QLabel" name="label_37">
+                    <property name="font">
+                     <font>
+                      <italic>true</italic>
+                     </font>
+                    </property>
+                    <property name="text">
+                     <string>Double check the leading 'v' in the version tag</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
+                   <layout class="QHBoxLayout" name="horizontalLayout_19">
+                    <property name="bottomMargin">
+                     <number>12</number>
+                    </property>
+                    <item>
+                     <widget class="QLabel" name="label_38">
+                      <property name="text">
+                       <string>Version:</string>
+                      </property>
+                     </widget>
+                    </item>
+                    <item>
+                     <widget class="QLineEdit" name="lineCppVersion"/>
+                    </item>
+                    <item>
+                     <spacer name="horizontalSpacer_22">
+                      <property name="orientation">
+                       <enum>Qt::Orientation::Horizontal</enum>
+                      </property>
+                      <property name="sizeHint" stdset="0">
+                       <size>
+                        <width>40</width>
+                        <height>20</height>
+                       </size>
+                      </property>
+                     </spacer>
+                    </item>
+                   </layout>
+                  </item>
+                 </layout>
+                </widget>
+               </item>
+              </layout>
+             </widget>
+            </item>
+            <item>
              <layout class="QHBoxLayout" name="forceRelay">
               <property name="bottomMargin">
                <number>15</number>
@@ -1687,8 +1755,8 @@ Folders with favourite maps remain untouched</string>
             <rect>
              <x>0</x>
              <y>0</y>
-             <width>448</width>
-             <height>591</height>
+             <width>473</width>
+             <height>600</height>
             </rect>
            </property>
            <layout class="QVBoxLayout" name="verticalLayout_20">

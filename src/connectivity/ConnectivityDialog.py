@@ -13,7 +13,7 @@ from src.util import THEME
 
 
 @with_logger
-class ConnectivityDialog(object):
+class ConnectivityDialog:
     COLUMN_ID = 0
     COLUMN_LOGIN = 1
     COLUMN_CONNECTED = 2
@@ -112,7 +112,7 @@ class ConnectivityDialog(object):
             str(status["gpgnet"]["game_state"]),
         )
 
-        self.dialog.label_mode.setText(str(status["gpgnet"]["task_string"]))
+        self.dialog.label_mode.setText(str(status["gpgnet"].get("task_string", "")))
 
         self.dialog.table_relays.setRowCount(len(status["relays"]))
         for row, relay in enumerate(status["relays"]):
@@ -154,7 +154,7 @@ class ConnectivityDialog(object):
             self.dialog.table_relays.setItem(
                 row,
                 self.COLUMN_TIMETOCONNECTED,
-                self.tableItem(str(relay["ice"]["time_to_connected"])),
+                self.tableItem(str(relay["ice"].get("time_to_connected", ""))),
             )
 
     def tableItem(self, data):

@@ -24,8 +24,8 @@ from src.config import VERSION as VERSION_STRING
 from src.config import Settings
 from src.config import _settings  # Stolen from Config because reasons
 from src.config.production import APPDATA_DIR as _APPDATA_DIR
-from src.connectivity.IceAdapterPlatformOptions import GoIceAdapterPlatformOptions
-from src.connectivity.IceAdapterPlatformOptions import JavaIceAdapterPlatformOptions
+from src.connectivity.IceAdapterPlatformOptions import ICE_ADAPTERS
+from src.connectivity.IceAdapterPlatformOptions import forced_version
 from src.util.theme import Theme
 from src.util.theme import ThemeSet
 
@@ -245,15 +245,11 @@ def clear_unused_ice_adapters() -> None:
     if store_duration >= 9999 or not os.path.isdir(ICE_ADAPTER_DIR):
         return
 
-    java_version = Settings.get("iceadapter/java_version", "")
-    go_version = Settings.get("iceadapter/go_version", "")
-    for version, options in zip(
-        (java_version, go_version),
-        (JavaIceAdapterPlatformOptions(), GoIceAdapterPlatformOptions()),
-    ):
+    for kind, options in ICE_ADAPTERS.items():
+        version = forced_version(kind)
         adapters = [
             entry for entry in os.scandir(ICE_ADAPTER_DIR)
-            if options.name() in entry.name and entry.name.endswith(options.extension())
+            if options.matches(entry.name)
         ]
         adapters.sort(key=attrgetter("name"))
         for entry in (adapters if version else adapters[:-1]):

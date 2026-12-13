@@ -14,9 +14,9 @@ from PyQt6.QtWidgets import QMessageBox
 from src import client
 from src import fafpath
 from src.config import Settings
-from src.connectivity.IceAdapterPlatformOptions import GoIceAdapterPlatformOptions
+from src.connectivity.IceAdapterPlatformOptions import ICE_ADAPTERS
 from src.connectivity.IceAdapterPlatformOptions import IceAdapterPlatformOptions
-from src.connectivity.IceAdapterPlatformOptions import JavaIceAdapterPlatformOptions
+from src.connectivity.IceAdapterPlatformOptions import forced_version
 from src.decorators import with_logger
 from src.qt.utils import tcp_server
 from src.util import ICE_ADAPTER_DIR
@@ -36,35 +36,49 @@ class IceProcessArguments(ABC):
     @abstractmethod
     def arguments(self) -> list[str]: ...
     @abstractmethod
-    def exe_prefix(self) -> str: ...
-    @abstractmethod
     def platform_options(self) -> IceAdapterPlatformOptions: ...
 
     def resolved_filename(self) -> str:
         options = self.platform_options()
-        platform = options.name()
         kind = Settings.get("iceadapter/kind", "java")
-        version = (
-            Settings.get(f"iceadapter/{kind}_version", "")
-            or Settings.get(f"iceadapter/{kind}_latest", "")
-        )
+        version = forced_version(kind) or Settings.get(f"iceadapter/{kind}_latest", "")
         if version:
-            ext = options.extension()
-            return os.path.join(ICE_ADAPTER_DIR, f"{self.exe_prefix()}-{version}-{platform}{ext}")
+            return os.path.join(ICE_ADAPTER_DIR, f"{options.prefix}-{version}-{options.suffix()}")
         else:
             for file in sorted(os.listdir(ICE_ADAPTER_DIR), reverse=True):
-                if self.exe_prefix() in file and platform in file:
+                if options.matches(file):
                     return os.path.join(ICE_ADAPTER_DIR, file)
         return ""
 
 
 @dataclass(frozen=True)
-class JavaProcessArguments(IceProcessArguments):
-    def exe_prefix(self) -> str:
-        return "faf-ice-adapter"
+class CppProcessArguments(IceProcessArguments):
+    log_path: str
 
     def platform_options(self) -> IceAdapterPlatformOptions:
-        return JavaIceAdapterPlatformOptions()
+        return ICE_ADAPTERS["cpp"]
+
+    def exe_path(self) -> str:
+        return self.resolved_filename()
+
+    def arguments(self) -> list[str]:
+        args = [
+            "--id", str(self.player_id),
+            "--login", self.player_login,
+            "--game-id", str(self.game_id),
+            "--rpc-port", str(self.port),
+            "--gpgnet-port", str(self.gpg_port),
+            "--log-file", self.log_path,
+        ]
+        if self.force_relay:
+            args.append("--force-relay")
+        return args
+
+
+@dataclass(frozen=True)
+class JavaProcessArguments(IceProcessArguments):
+    def platform_options(self) -> IceAdapterPlatformOptions:
+        return ICE_ADAPTERS["java"]
 
     def exe_path(self) -> str:
         return fafpath.get_java_path()
@@ -93,11 +107,8 @@ class JavaProcessArguments(IceProcessArguments):
 class GoProcessArguments(IceProcessArguments):
     log_path: str
 
-    def exe_prefix(self) -> str:
-        return "faf-pioneer"
-
     def platform_options(self) -> IceAdapterPlatformOptions:
-        return GoIceAdapterPlatformOptions()
+        return ICE_ADAPTERS["go"]
 
     def exe_path(self) -> str:
         return self.resolved_filename()
@@ -177,6 +188,20 @@ class IceAdapterProcess:
                 os.path.join(Settings.get("client/logs/path", ""), "iceAdapterLogs"),
             )
             self.ice_adapter_process.setProcessEnvironment(env)
+        elif adapter == "cpp":
+            logs_path = Settings.get("client/logs/path", "", type=str)
+            logs_path = os.path.join(logs_path, "iceAdapterLogs")
+            os.makedirs(logs_path, exist_ok=True)
+            ice_logs_path = os.path.join(logs_path, f"juice-ice-adapter-{game_id}.log")
+            self.process_args = CppProcessArguments(
+                player_id,
+                player_login,
+                game_id,
+                port,
+                self._gpgnet_port,
+                force_relay,
+                ice_logs_path,
+            )
         else:
             logs_path = Settings.get("client/logs/path", "", type=str)
             ice_logs_path = os.path.join(logs_path, "iceAdapterLogs")
