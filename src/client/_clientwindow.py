@@ -89,6 +89,7 @@ from src.replays import ReplaysWidget
 from src.secondaryServer import SecondaryServer
 from src.stats import StatsWidget
 from src.ui.busy_widget import BusyWidget
+from src.ui.lazy_widget import LazyWidget
 from src.ui.status_logo import StatusLogo
 from src.unitdb.unitdbtab import UnitDBTab
 from src.updater import ClientUpdateTools
@@ -383,7 +384,7 @@ class ClientWindow(FormClass, BaseClass):
 
         # Wire all important signals
         self._main_tab = -1
-        self.players_widget: PlayersWidget | None = None
+        self.playersTab.layout().addWidget(LazyWidget(self._create_players_widget))
         self.mainTabs.currentChanged.connect(self.main_tab_changed)
         self._vault_tab = -1
         self.topTabs.currentChanged.connect(self.vault_tab_changed)
@@ -1384,8 +1385,6 @@ class ClientWindow(FormClass, BaseClass):
 
     @QtCore.pyqtSlot(int)
     def main_tab_changed(self, curr):
-        if self.mainTabs.widget(curr) is self.playersTab and self.players_widget is None:
-            self._create_players_widget()
         self.tab_changed(self.mainTabs, curr, self._main_tab)
         self._main_tab = curr
 
@@ -1394,18 +1393,18 @@ class ClientWindow(FormClass, BaseClass):
         self.tab_changed(self.topTabs, curr, self._vault_tab)
         self._vault_tab = curr
 
-    def _create_players_widget(self) -> None:
+    def _create_players_widget(self) -> PlayersWidget:
         players_model = PlayersTableModel(
             self.players, self.me, self.user_relations, self.player_colors,
             self.avatar_downloader, self.map_preview_downloader, self.user_notes,
         )
-        self.players_widget = PlayersWidget(
+        players_widget = PlayersWidget(
             PlayersFilterModel(players_model, self.me, self.user_relations),
             self.player_ctx_menu, self._game_runner, self._chatMVC.controller,
             self._chat_model.chatters,
         )
-        self.players_widget.private_chat_opened.connect(self._show_chat_tab)
-        self.playersTab.layout().addWidget(self.players_widget)
+        players_widget.private_chat_opened.connect(self._show_chat_tab)
+        return players_widget
 
     def _show_chat_tab(self) -> None:
         self.mainTabs.setCurrentIndex(self.mainTabs.indexOf(self.chatTab))
