@@ -181,7 +181,7 @@ class GameProcess(QtCore.QProcess):
             self.close()
 
     def kill_if_running(self) -> None:
-        if self.running():
+        if self.state() != QtCore.QProcess.ProcessState.NotRunning:
             self.kill()
 
 

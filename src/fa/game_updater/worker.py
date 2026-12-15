@@ -14,6 +14,7 @@ from src import util
 from src.api.models.FeaturedModFile import FeaturedModFile
 from src.config import Settings
 from src.downloadManager import FileDownload
+from src.fa.game_updater.md5_cache import Md5Cache
 from src.fa.game_updater.misc import ProgressInfo
 from src.fa.game_updater.misc import UpdaterCancellation
 from src.fa.game_updater.misc import UpdaterFailure
@@ -67,6 +68,7 @@ class UpdaterWorker(QObject):
         self.dlers: list[FileDownload] = []
         self.interruption_requested = False
         self.fa_patcher = FAPatcher()
+        self.md5_cache = Md5Cache(os.path.join(util.GAME_CACHE_DIR, "md5.json"))
 
         self.base_dir = target_base_dir
         self.bin_dir = os.path.join(self.base_dir, "bin")
@@ -85,8 +87,9 @@ class UpdaterWorker(QObject):
         result: dict[str, str] = {}
         for index, file in enumerate(files, start=1):
             filepath = os.path.join(self.base_dir, file.group, file.name)
-            result[file.md5] = util.md5(filepath)
+            result[file.md5] = self.md5_cache.md5(filepath)
             self.hash_progress.emit(ProgressInfo(index, total, file.name))
+        self.md5_cache.save()
         return result
 
     def fetch_fmod_file(self, file: FeaturedModFile) -> None:
@@ -112,7 +115,7 @@ class UpdaterWorker(QObject):
         src_dir = os.path.join(self.base_dir, file.group)
         cache_dir = os.path.join(util.GAME_CACHE_DIR, file.group)
         if os.path.exists(os.path.join(src_dir, file.name)):
-            md5 = precalculated_md5s.get(file.md5, util.md5(os.path.join(src_dir, file.name)))
+            md5 = precalculated_md5s.get(file.md5) or util.md5(os.path.join(src_dir, file.name))
             shutil.move(
                 os.path.join(src_dir, file.name),
                 os.path.join(cache_dir, md5),
@@ -202,8 +205,9 @@ class UpdaterWorker(QObject):
                     shutil.copy(src_file, dst_dir)
                 st = os.stat(dst_file)
                 # make all files we were considering writable, because we may
-                # need to patch them
-                os.chmod(dst_file, st.st_mode | stat.S_IWRITE)
+                # need to patch them; chmod bumps ctime, which would invalidate the md5 cache
+                if not st.st_mode & stat.S_IWRITE:
+                    os.chmod(dst_file, st.st_mode | stat.S_IWRITE)
                 self.game_progress.emit(ProgressInfo(index, total_files, file))
 
     def _download(self, target_path: str, url: str, params: dict[str, str]) -> None:

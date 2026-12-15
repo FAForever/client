@@ -89,6 +89,7 @@ from src.replays import ReplaysWidget
 from src.secondaryServer import SecondaryServer
 from src.stats import StatsWidget
 from src.ui.busy_widget import BusyWidget
+from src.ui.lazy_widget import LazyWidget
 from src.ui.status_logo import StatusLogo
 from src.unitdb.unitdbtab import UnitDBTab
 from src.updater import ClientUpdateTools
@@ -383,7 +384,7 @@ class ClientWindow(FormClass, BaseClass):
 
         # Wire all important signals
         self._main_tab = -1
-        self.players_widget: PlayersWidget | None = None
+        self.playersTab.layout().addWidget(LazyWidget(self._create_players_widget))
         self.mainTabs.currentChanged.connect(self.main_tab_changed)
         self._vault_tab = -1
         self.topTabs.currentChanged.connect(self.vault_tab_changed)
@@ -401,6 +402,9 @@ class ClientWindow(FormClass, BaseClass):
         )
         self._update_tools.mandatory_update_aborted.connect(self.close)
 
+        self.hideable_tabs = (
+            self.playersTab, self.coopTab, self.ladderTab, self.unitdbTab, self.vaultsTab,
+        )
         self.options = OptionsDialog(
             self,
             self._update_tools,
@@ -863,6 +867,7 @@ class ClientWindow(FormClass, BaseClass):
         # something useful in them.
         self.mainTabs.removeTab(self.mainTabs.indexOf(self.tutorialsTab))
         self.mainTabs.removeTab(self.mainTabs.indexOf(self.tourneyTab))
+        self._apply_hidden_tabs()
 
         self.mainTabs.setCurrentIndex(self.mainTabs.indexOf(self.whatNewTab))
 
@@ -1107,6 +1112,11 @@ class ClientWindow(FormClass, BaseClass):
         self.actionCheckPlayerAliases.triggered.connect(self.checkPlayerAliases)
         self.actionModerationReports.triggered.connect(self.show_moderation_reports)
 
+    def _apply_hidden_tabs(self) -> None:
+        hidden = config.Settings.get_list("client/hidden_tabs", default=[])
+        for tab in self.hideable_tabs:
+            self.mainTabs.setTabVisible(self.mainTabs.indexOf(tab), tab.objectName() not in hidden)
+
     def _player_login_by_id(self, player_id: int) -> str | None:
         player = self.players.get(player_id)
         return None if player is None else player.login
@@ -1118,6 +1128,7 @@ class ClientWindow(FormClass, BaseClass):
             config.Settings.set('user/refreshToken', self.refresh_token)
 
         self._chat_config.load_settings()
+        self._apply_hidden_tabs()
 
         with config.Settings.group("chat") as group:
             announce_games = group.value("opengames")
@@ -1374,8 +1385,6 @@ class ClientWindow(FormClass, BaseClass):
 
     @QtCore.pyqtSlot(int)
     def main_tab_changed(self, curr):
-        if self.mainTabs.widget(curr) is self.playersTab and self.players_widget is None:
-            self._create_players_widget()
         self.tab_changed(self.mainTabs, curr, self._main_tab)
         self._main_tab = curr
 
@@ -1384,18 +1393,18 @@ class ClientWindow(FormClass, BaseClass):
         self.tab_changed(self.topTabs, curr, self._vault_tab)
         self._vault_tab = curr
 
-    def _create_players_widget(self) -> None:
+    def _create_players_widget(self) -> PlayersWidget:
         players_model = PlayersTableModel(
             self.players, self.me, self.user_relations, self.player_colors,
             self.avatar_downloader, self.map_preview_downloader, self.user_notes,
         )
-        self.players_widget = PlayersWidget(
+        players_widget = PlayersWidget(
             PlayersFilterModel(players_model, self.me, self.user_relations),
             self.player_ctx_menu, self._game_runner, self._chatMVC.controller,
             self._chat_model.chatters,
         )
-        self.players_widget.private_chat_opened.connect(self._show_chat_tab)
-        self.playersTab.layout().addWidget(self.players_widget)
+        players_widget.private_chat_opened.connect(self._show_chat_tab)
+        return players_widget
 
     def _show_chat_tab(self) -> None:
         self.mainTabs.setCurrentIndex(self.mainTabs.indexOf(self.chatTab))
@@ -1455,6 +1464,7 @@ class ClientWindow(FormClass, BaseClass):
             self.game_session.ready.connect(self.launch_game)
             self.game_session.ice_poll_started.connect(self.on_ice_poll_started)
             self.game_session.ice_poll_finished.connect(self.on_ice_poll_finished)
+            self.game_session.launch_finished.connect(self.on_game_launch_finished)
         elif self.game_session.game_uid is not None:
             self.lobby_connection.send({
                 'command': 'restore_game_session',
@@ -1821,3 +1831,7 @@ class ClientWindow(FormClass, BaseClass):
 
     def on_ice_poll_finished(self) -> None:
         self.labelStatusBarInfo.setText("Launching ICE Adapter...")
+
+    def on_game_launch_finished(self) -> None:
+        self.labelStatusBarInfo.setText("")
+        self.labelStatusBarInfo.hide()

@@ -26,11 +26,13 @@ class IceAdapterManager(QObject):
     _logger: ClassVar[logging.Logger]
 
     done = pyqtSignal()
+    failed = pyqtSignal(str)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.nam = QNetworkAccessManager()
         self.nam.finished.connect(self.on_releases_received)
+        self._background_refresh = True
 
     @property
     def adapter_kind(self) -> str:
@@ -44,7 +46,16 @@ class IceAdapterManager(QObject):
     def latest_version(self) -> str:
         return Settings.get(f"iceadapter/{self.adapter_kind}_latest", "")
 
+    def local_adapter_path(self) -> str:
+        if not (version := self.forced_version or self.latest_version):
+            return ""
+        return os.path.join(ICE_ADAPTER_DIR, ICE_ADAPTERS[self.adapter_kind].filename(version))
+
     def get_releases(self) -> None:
+        # with an adapter already on disk, launch with it and only update it for next time
+        self._background_refresh = os.path.isfile(self.local_adapter_path())
+        if self._background_refresh:
+            self.done.emit()
         url_str = Settings.get(f"{self.adapter_kind.upper()}_ICE_ADAPTER_RELEASE_URL", "")
         req = QNetworkRequest(QUrl(url_str))
         self.nam.get(req)
@@ -56,6 +67,7 @@ class IceAdapterManager(QObject):
                 reply.url().url(),
                 reply.errorString(),
             )
+            self._finish(f"Could not get ICE adapter releases: {reply.errorString()}")
             return
         releases = json.loads(reply.readAll().data())
 
@@ -65,15 +77,26 @@ class IceAdapterManager(QObject):
                     release["tag_name"] == self.forced_version
                     and self.download_if_necessary(release["assets"])
                 ):
-                    self.done.emit()
+                    self._finish()
                     return
 
         for release in releases:
             if self.download_if_necessary(release["assets"]):
                 if self.latest_version != release["tag_name"]:
                     Settings.set(f"iceadapter/{self.adapter_kind}_latest", release["tag_name"])
-                self.done.emit()
+                self._finish()
                 return
+
+        self._finish("No usable ICE adapter release found")
+
+    def _finish(self, error: str = "") -> None:
+        if self._background_refresh:
+            return
+        self._background_refresh = True
+        if error:
+            self.failed.emit(error)
+        else:
+            self.done.emit()
 
     def download_if_necessary(self, assets: list[dict[str, Any]]) -> bool:
         for asset in assets:
@@ -82,7 +105,8 @@ class IceAdapterManager(QObject):
                 filename = os.path.basename(url)
                 path = os.path.join(ICE_ADAPTER_DIR, filename)
                 if not os.path.exists(path):
-                    if not download_file(url, ICE_ADAPTER_DIR, filename, "Tool", silent=False):
+                    silent = self._background_refresh
+                    if not download_file(url, ICE_ADAPTER_DIR, filename, "Tool", silent=silent):
                         return False
                 if sys.platform != "win32":
                     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
