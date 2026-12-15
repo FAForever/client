@@ -43,7 +43,7 @@ class IceProcessArguments(ABC):
         kind = Settings.get("iceadapter/kind", "java")
         version = forced_version(kind) or Settings.get(f"iceadapter/{kind}_latest", "")
         if version:
-            return os.path.join(ICE_ADAPTER_DIR, f"{options.prefix}-{version}-{options.suffix()}")
+            return os.path.join(ICE_ADAPTER_DIR, options.filename(version))
         else:
             for file in sorted(os.listdir(ICE_ADAPTER_DIR), reverse=True):
                 if options.matches(file):
