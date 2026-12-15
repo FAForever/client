@@ -1068,13 +1068,14 @@ class ReplayVaultWidgetHandler:
 
     def search(self, parameters: QueryOptions) -> None:
         self.search_params = parameters
+        self.page = 1
         self.total_pages = 0
         self.request_page(1)
 
     def request_page(self, page: int) -> None:
         if self.searching or page < 1:
             return
-        self.page = page
+        loaded_page, self.page = self.page, page
         self.searching = True
         self._w.onlineTree.clear()
         self._w.searchInfoLabel.setText(self.searchInfo)
@@ -1084,7 +1085,7 @@ class ReplayVaultWidgetHandler:
         self.apiConnector.get_parsed(
             query,
             self.process_replays_data,
-            self.on_api_request_error,
+            lambda reply: self.on_api_request_error(reply, loaded_page),
         )
         self.timer.start(90000)
 
@@ -1335,8 +1336,9 @@ class ReplayVaultWidgetHandler:
             faf_replay.close()
             replay(os.path.join(util.CACHE_DIR, "temp.fafreplay"))
 
-    def on_api_request_error(self, reply: QNetworkReply) -> None:
+    def on_api_request_error(self, reply: QNetworkReply, loaded_page: int) -> None:
         self.stopSearchVault()
+        self.page = loaded_page
         self._w.searchInfoLabel.setText(reply.errorString())
         self._w.advSearchInfoLabel.setText(reply.errorString())
         self.update_page_controls(enabled=True)

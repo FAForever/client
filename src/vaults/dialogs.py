@@ -236,7 +236,7 @@ def download_file(
     dler = FileDownload(target_path, _global_nam, url, request_params)
     result = _download_asset(dler, capit_cat, silent, label or name)
 
-    if result in [
+    if not silent and result in [
         VaultDownloadResult.DL_ERROR,
         VaultDownloadResult.UNKNOWN_ERROR,
     ]:

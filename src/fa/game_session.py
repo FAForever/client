@@ -103,6 +103,8 @@ class GameSession(QObject):
         self.ice_adapter_manager.get_releases()
 
     def on_ice_version_set(self) -> None:
+        if self.gpg_forwarder is None:
+            return
         assert self.game_uid is not None
         self.ice_servers_poller = IceServersPoller(self.game_uid)
         self.ice_servers_poller.failed.connect(self.abort_launch)

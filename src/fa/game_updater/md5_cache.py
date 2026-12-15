@@ -54,7 +54,7 @@ class Md5Cache:
     def save(self) -> None:
         if not self.dirty:
             return
-        tmp_path = f"{self.path}.tmp"
+        tmp_path = f"{self.path}.{os.getpid()}.tmp"
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             with open(tmp_path, "w") as f:
