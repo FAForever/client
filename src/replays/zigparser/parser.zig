@@ -7,12 +7,15 @@ const Allocator = std.mem.Allocator;
 
 const Chatline = structs.Chatline;
 const Command = structs.Command;
+const GameResult = structs.GameResult;
 const GameStats = structs.GameStats;
 const Luatable = structs.LuaTable;
 const LuaValue = structs.LuaValue;
 const ParseError = structs.ParseError;
+const Ping = structs.Ping;
 const PlayerGameStats = structs.PlayerGameStats;
 const Point = structs.Point;
+const SiloBuild = structs.SiloBuild;
 
 const LUA_TYPE = @import("replayformat.zig").LUA_TYPE;
 const STITARGET = @import("replayformat.zig").STITARGET;
@@ -39,6 +42,7 @@ pub const HeaderData = struct {
     players: std.AutoHashMap(u8, []const u8),
     observers: std.AutoHashMap(usize, []const u8),
     armies: std.AutoHashMap(u8, LuaValue),
+    army_positions: std.AutoHashMap(u8, u8),
     random_seed: u32,
 
     pub fn init(allocator: Allocator) Self {
@@ -50,6 +54,7 @@ pub const HeaderData = struct {
             .players = std.AutoHashMap(u8, []const u8).init(allocator),
             .observers = std.AutoHashMap(usize, []const u8).init(allocator),
             .armies = std.AutoHashMap(u8, LuaValue).init(allocator),
+            .army_positions = std.AutoHashMap(u8, u8).init(allocator),
             .random_seed = 0,
         };
     }
@@ -65,6 +70,7 @@ pub const HeaderData = struct {
             value.deinit(allocator);
         }
         self.armies.deinit();
+        self.army_positions.deinit();
     }
 };
 
@@ -78,6 +84,9 @@ pub const BodyData = struct {
     lastticks: std.AutoHashMap(u8, u32),
     chart_data: std.AutoHashMap(u8, std.ArrayList(u32)),
     game_stats: ?std.json.Parsed(GameStats) = null,
+    game_results: std.ArrayList(GameResult),
+    pings: std.ArrayList(Ping),
+    silo_builds: std.ArrayList(SiloBuild),
 
     pub fn init(allocator: Allocator) Self {
         return Self{
@@ -87,6 +96,9 @@ pub const BodyData = struct {
             .chatlines = .empty,
             .lastticks = std.AutoHashMap(u8, u32).init(allocator),
             .chart_data = std.AutoHashMap(u8, std.ArrayList(u32)).init(allocator),
+            .game_results = .empty,
+            .pings = .empty,
+            .silo_builds = .empty,
         };
     }
 
@@ -112,6 +124,9 @@ pub const BodyData = struct {
         if (self.game_stats) |stats| {
             stats.deinit();
         }
+        self.game_results.deinit(allocator);
+        self.pings.deinit(allocator);
+        self.silo_builds.deinit(allocator);
     }
 };
 
@@ -289,14 +304,92 @@ pub const Parser = struct {
             try self.append_chatline(lua);
         } else if (std.mem.eql(u8, function, "ModeratorEvent")) {
             try self.process_moderator_event(lua);
+        } else if (std.mem.eql(u8, function, "SpawnPing") or
+            std.mem.eql(u8, function, "SpawnSpecialPing"))
+        {
+            try self.append_ping(lua);
         }
     }
 
+    fn append_ping(self: *Self, lua: LuaValue) ParseError!void {
+        if (lua != .table) return;
+        const owner = lua.table.get(.{ .string = "Owner" }) orelse return;
+        const kind = lua.table.get(.{ .string = "Type" }) orelse return;
+        const location = lua.table.get(.{ .string = "Location" }) orelse return;
+        if (owner != .number or kind != .string or location != .table) return;
+        if (owner.number < 0 or owner.number > 255) return;
+
+        const x = location.table.get(.{ .number = 1 }) orelse return;
+        const y = location.table.get(.{ .number = 3 }) orelse return;
+        if (x != .number or y != .number) return;
+
+        const army = self.header_data.army_positions.get(@intFromFloat(owner.number)) orelse return;
+        var text: []const u8 = "";
+        if (lua.table.get(.{ .string = "Name" })) |name| {
+            if (name == .string and std.unicode.utf8ValidateSlice(name.string)) {
+                text = name.string;
+            }
+        }
+        try self.body_data.pings.append(self.allocator, .{
+            .tick = self.body_data.ticks,
+            .army = army,
+            .kind = kind.string,
+            .x = x.number,
+            .y = y.number,
+            .text = text,
+        });
+    }
+
+    fn append_game_result(self: *Self, data: []const u8) ParseError!void {
+        var parts = std.mem.splitScalar(u8, data, ',');
+        const position = std.fmt.parseInt(u8, parts.first(), 10) catch return;
+        const outcome = parts.next() orelse return;
+        if (position == 0) return;
+
+        const army = self.header_data.army_positions.get(position - 1) orelse return;
+        for (self.body_data.game_results.items) |item| {
+            if (item.army == army) return;
+        }
+        try self.body_data.game_results.append(self.allocator, .{
+            .tick = self.body_data.ticks,
+            .army = army,
+            .result = outcome[0 .. std.mem.indexOfScalar(u8, outcome, ' ') orelse outcome.len],
+        });
+    }
+
+    fn process_info_pair(self: *Self, pair_size: u16) ParseError!void {
+        const left_before = self.replay_buf.len;
+        const entity_id = self.replay_buf.read_uint32();
+        const name = self.replay_buf.read_string();
+        const value = self.replay_buf.read_string();
+        self.replay_buf.ignoreMany(pair_size - (left_before - self.replay_buf.len));
+
+        const kind: []const u8 = if (std.mem.eql(u8, name, "SiloBuildNuke"))
+            "nuke"
+        else if (std.mem.eql(u8, name, "SiloBuildTactical"))
+            "tactical"
+        else
+            return;
+        if (!std.mem.eql(u8, value, "add")) return;
+
+        const position: u8 = @truncate(entity_id >> 20);
+        const army = self.header_data.army_positions.get(position) orelse return;
+        try self.body_data.silo_builds.append(self.allocator, .{
+            .tick = self.body_data.ticks,
+            .army = army,
+            .kind = kind,
+        });
+    }
+
     fn process_moderator_event(self: *Self, lua: LuaValue) ParseError!void {
+        const message = lua.table.get(.{ .string = "Message" }).?.string;
+        const result_prefix = "GpgNetSend with command 'GameResult' and data '";
+        if (std.mem.startsWith(u8, message, result_prefix)) {
+            return self.append_game_result(message[result_prefix.len..]);
+        }
         if (self.body_data.game_stats != null) {
             return;
         }
-        const message = lua.table.get(.{ .string = "Message" }).?.string;
         if (message.len > 35 and
             std.mem.eql(u8, message[0..35], "GpgNetSend with command 'JsonStats'"))
         {
@@ -354,6 +447,9 @@ pub const Parser = struct {
                 .CMDST_LuaSimCallback => {
                     try self.process_lua_sim_callback(message_len - 3);
                 },
+                .CMDST_ProcessInfoPair => {
+                    try self.process_info_pair(message_len - 3);
+                },
                 else => {
                     self.replay_buf.ignoreMany(message_len - 3);
                 },
@@ -384,7 +480,7 @@ pub const Parser = struct {
         const num_armies: usize = self.replay_buf.next() orelse return ParseError.InvalidReplay;
 
         var ai_army_num: u8 = @intCast(self.header_data.players.count());
-        for (0..num_armies) |_| {
+        for (0..num_armies) |position| {
             _ = self.replay_buf.read_uint32();
             const player_data = try parse_next(self.replay_buf, self.allocator);
             const player_source = self.replay_buf.next() orelse return ParseError.InvalidReplay;
@@ -396,6 +492,7 @@ pub const Parser = struct {
                 };
                 if (!civilian.boolean) {
                     try self.header_data.armies.put(ai_army_num, player_data);
+                    try self.header_data.army_positions.put(@intCast(position), ai_army_num);
                     ai_army_num += 1;
                 } else {
                     player_data.deinit(self.allocator);
@@ -403,6 +500,7 @@ pub const Parser = struct {
             } else {
                 // human armies
                 try self.header_data.armies.put(player_source, player_data);
+                try self.header_data.army_positions.put(@intCast(position), player_source);
                 self.replay_buf.ignoreNext();
             }
         }

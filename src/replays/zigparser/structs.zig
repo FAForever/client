@@ -107,6 +107,27 @@ pub const Point = struct {
     source: u8,
 };
 
+pub const GameResult = struct {
+    tick: u32,
+    army: u8,
+    result: []const u8,
+};
+
+pub const Ping = struct {
+    tick: u32,
+    army: u8,
+    kind: []const u8,
+    x: f32,
+    y: f32,
+    text: []const u8,
+};
+
+pub const SiloBuild = struct {
+    tick: u32,
+    army: u8,
+    kind: []const u8,
+};
+
 pub const ReplayMetadata = struct {
     uid: u32,
 

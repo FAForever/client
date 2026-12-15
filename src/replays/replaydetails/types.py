@@ -22,6 +22,27 @@ class _ConvertedCommands(TypedDict):
     upgrades: dict[str, str] | None
 
 
+class GameResult(TypedDict):
+    tick: int
+    army: int
+    result: str
+
+
+class Ping(TypedDict):
+    tick: int
+    army: int
+    kind: str
+    x: float
+    y: float
+    text: str
+
+
+class SiloBuild(TypedDict):
+    tick: int
+    army: int
+    kind: str
+
+
 class ParsedReplayBody(TypedDict):
     ticks: int
     commands: dict[int, tuple[_ConvertedCommands, ...]]
@@ -30,6 +51,9 @@ class ParsedReplayBody(TypedDict):
     lasttick: dict[int, int]
     chart_data: dict[int, list[int]]
     game_stats: GameStats
+    game_results: tuple[GameResult, ...]
+    pings: tuple[Ping, ...]
+    silo_builds: tuple[SiloBuild, ...]
 
 
 class ParsedReplay(TypedDict):

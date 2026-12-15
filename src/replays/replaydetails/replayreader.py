@@ -52,7 +52,10 @@ from src.replays.replaydetails.replayformat import STITARGET
 from src.replays.replaydetails.replayformat import ECmdStreamOp
 from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.tabs.gamestats_types import GameStats
+from src.replays.replaydetails.types import GameResult
 from src.replays.replaydetails.types import ParsedReplay
+from src.replays.replaydetails.types import Ping
+from src.replays.replaydetails.types import SiloBuild
 from src.replays.replaydetails.types import _ConvertedCommands
 from src.replays.replaydetails.utils import PLAYER_COLORS
 from src.util import COMMON_DIR
@@ -116,6 +119,7 @@ class ReplayParser(QObject):
         self.lasttick: dict[int, int] = {}
         self.last_activity: dict[int, int] = {}
         self.army = {}
+        self.army_positions: dict[int, int] = {}
         self.pts: list[tuple[int, float, float, int, int]] = []
 
         self.CPM = Counter()
@@ -127,6 +131,9 @@ class ReplayParser(QObject):
         self.cpmChart: dict[int, list[int]] = defaultdict(list)
         self.commands: defaultdict[int, list[_ConvertedCommands]] = defaultdict(list)
         self.game_stats: GameStats = {}
+        self.game_results: list[GameResult] = []
+        self.pings: list[Ping] = []
+        self.silo_builds: list[SiloBuild] = []
 
     def set_file(self, file: str) -> None:
         self.filename = file
@@ -215,9 +222,12 @@ class ReplayParser(QObject):
             player_source = self.binary.readUInt8()
             if player_source == 255 and not player_data["Civilian"]:
                 self.army[ai_army_num] = player_data
+                self.army_positions[i] = ai_army_num
                 ai_army_num += 1
             else:
                 self.army[player_source] = player_data
+                if player_source != 255:
+                    self.army_positions[i] = player_source
 
             if player_source != 255:
                 self.binary.skipRawData(1)
@@ -281,6 +291,7 @@ class ReplayParser(QObject):
 
                     self.process_moderator_event(function, lua)
                     self.append_chatline(function, lua)
+                    self.append_ping(function, lua)
 
                     callback_end = device.pos()
                     # MOST of the time it works with the default `skipRawData(readUInt32() * 4)`
@@ -288,6 +299,14 @@ class ReplayParser(QObject):
                     # BUT there was a case with the replay 24470050, where only 3 bytes left
                     # after reading function and lua, which is not enough to read u32
                     self.binary.skipRawData(message_len - 3 - (callback_end - callback_start))
+
+                case ECmdStreamOp.CMDST_ProcessInfoPair:
+                    pair_start = device.pos()
+                    entity_id = self.binary.readUInt32()
+                    name = self.return_next_string()
+                    value = self.return_next_string()
+                    self.binary.skipRawData(message_len - 3 - (device.pos() - pair_start))
+                    self.append_silo_build(entity_id, name, value)
 
                 case ECmdStreamOp.CMDST_IssueCommand | ECmdStreamOp.CMDST_IssueFactoryCommand:
                     unitNums = self.binary.readUInt32()
@@ -337,11 +356,15 @@ class ReplayParser(QObject):
         self.replayPercentage.emit(100)
 
     def process_moderator_event(self, function: str, lua: dict) -> None:
-        if (
-            function != "ModeratorEvent"
-            or "Message" not in lua
-            or not lua["Message"].startswith("GpgNetSend with command 'JsonStats'")
-        ):
+        if function != "ModeratorEvent" or "Message" not in lua:
+            return
+
+        result_prefix = "GpgNetSend with command 'GameResult' and data '"
+        if lua["Message"].startswith(result_prefix):
+            self.append_game_result(lua["Message"].removeprefix(result_prefix))
+            return
+
+        if not lua["Message"].startswith("GpgNetSend with command 'JsonStats'"):
             return
 
         if not self.game_stats:
@@ -349,6 +372,42 @@ class ReplayParser(QObject):
                 self.game_stats = json.loads(lua["Message"][46:-2])
             except json.JSONDecodeError as e:
                 logger.exception("Error while parsing game stats: %s, lua: %s", e, lua)
+
+    def append_game_result(self, data: str) -> None:
+        position, sep, rest = data.partition(",")
+        if not sep or not position.isdigit():
+            return
+        army = self.army_positions.get(int(position) - 1)
+        if army is None or any(result["army"] == army for result in self.game_results):
+            return
+        outcome = rest.split(",")[0].split(" ")[0]
+        self.game_results.append({"tick": self.ticks, "army": army, "result": outcome})
+
+    def append_ping(self, function: str, lua: dict) -> None:
+        if function not in ("SpawnPing", "SpawnSpecialPing"):
+            return
+        match lua:
+            case {
+                "Owner": float(owner),
+                "Type": str(kind),
+                "Location": {1.0: float(x), 3.0: float(y)},
+            } if (army := self.army_positions.get(int(owner))) is not None:
+                name = lua.get("Name")
+                self.pings.append({
+                    "tick": self.ticks,
+                    "army": army,
+                    "kind": kind,
+                    "x": x,
+                    "y": y,
+                    "text": name if isinstance(name, str) else "",
+                })
+
+    def append_silo_build(self, entity_id: int, name: str, value: str) -> None:
+        kind = {"SiloBuildNuke": "nuke", "SiloBuildTactical": "tactical"}.get(name)
+        if kind is None or value != "add":
+            return
+        if (army := self.army_positions.get((entity_id >> 20) & 0xFF)) is not None:
+            self.silo_builds.append({"tick": self.ticks, "army": army, "kind": kind})
 
     def append_chatline(self, function: str, lua: dict) -> None:
         if function != "GiveResourcesToPlayer" or "Msg" not in lua:
@@ -604,6 +663,9 @@ class ReplayParser(QObject):
         self.chatLine = parsed["body"]["chatlines"]
         self.cpmChart = parsed["body"]["chart_data"]
         self.game_stats = parsed["body"]["game_stats"]
+        self.game_results = parsed["body"]["game_results"]
+        self.pings = parsed["body"]["pings"]
+        self.silo_builds = parsed["body"]["silo_builds"]
 
         return True
 

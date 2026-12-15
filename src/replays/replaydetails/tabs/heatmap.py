@@ -28,15 +28,26 @@ from src.config import Settings
 from src.fa.maps import folderForMap
 from src.fa.maps_.preview import create_large_preview
 from src.qt.utils import block_signals
+from src.replays.replaydetails.helpers import ping_description
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.rangeslider import RangeSlider
 from src.replays.replaydetails.replayformat import cmdTypeToString
 from src.replays.replaydetails.replayreader import ReplayParser
+from src.replays.replaydetails.utils import PLAYER_COLORS
 
 if getattr(sys, "frozen", False):
     lazy from scipy_ndimage.ndimage._filters import gaussian_filter
 else:
     lazy from scipy.ndimage import gaussian_filter
+
+
+PING_SYMBOLS = {
+    "Attack": "crosshair",
+    "Alert": "t1",
+    "Move": "o",
+    "Marker": "d",
+    "nuke": "star",
+}
 
 
 def create_colorbar_hist() -> pg.HistogramLUTWidget:
@@ -156,8 +167,23 @@ class Heatmap(QWidget):
             players_layout.addWidget(checkbox)
         players_layout.addStretch()
 
+        self.pings_tab = QWidget()
+        self.pings_tab.setObjectName("overview_widget")
+        pings_layout = QVBoxLayout(self.pings_tab)
+
+        hidden_pings = Settings.get_list("replaycard.heatmap/hidden_pings", default=[])
+        self.ping_checkboxes: dict[str, QCheckBox] = {}
+        for kind in PING_SYMBOLS:
+            checkbox = QCheckBox(kind.capitalize())
+            checkbox.setChecked(kind not in hidden_pings)
+            checkbox.checkStateChanged.connect(self.update_pings)
+            self.ping_checkboxes[kind] = checkbox
+            pings_layout.addWidget(checkbox)
+        pings_layout.addStretch()
+
         self.filter_tab_widget.addTab(self.players_scroll_area, "Players")
         self.filter_tab_widget.addTab(self.commands_scroll_area, "Commands")
+        self.filter_tab_widget.addTab(self.pings_tab, "Pings")
 
         _graphics_layout.addWidget(self.filter_tab_widget, 0, 2)
 
@@ -200,6 +226,12 @@ class Heatmap(QWidget):
         self.foreground_image.setVisible(visible)
         self.rotate_transform = QTransform().scale(1, -1)
         self.viewbox.addItem(self.foreground_image)
+
+        self.pings_scatter = pg.ScatterPlotItem(
+            size=14, hoverable=True, tip=lambda x, y, data: data,
+        )
+        self.pings_scatter.setZValue(2)
+        self.viewbox.addItem(self.pings_scatter)
 
         self.smooth_check_box = QCheckBox("Smoothing")
         smoothing = Settings.get("replaycard.heatmap/smoothing", True, type=bool)
@@ -291,9 +323,11 @@ class Heatmap(QWidget):
         self.heatmap_properties = HeatmapProperties()
 
         self.pts_norm = []
+        self.pings: list[tuple[int, str, int, dict]] = []
 
     def initialize(self, replay: ReplayParser) -> None:
         self.set_pts(replay)
+        self.set_pings(replay)
         self.setup_players_filter(replay)
         self.create_heatmap(replay.ticks)
         self.set_map_foreground(replay)
@@ -344,6 +378,10 @@ class Heatmap(QWidget):
             group.setValue("foreground", self.foreground_control.isChecked())
             group.setValue("foreground_opacity", self.opacity_slider.value())
             group.setValue("visible_commands", self.visible_commands)
+            group.setValue(
+                "hidden_pings",
+                [kind for kind, box in self.ping_checkboxes.items() if not box.isChecked()],
+            )
 
     def on_foreground_checked(self, state: Qt.CheckState) -> None:
         show = state == Qt.CheckState.Checked
@@ -362,6 +400,7 @@ class Heatmap(QWidget):
             box.setValue(value / 100)
 
     def generate_new_heatmap(self) -> None:
+        self.update_pings()
         if len(self.pts_norm) == 0:
             return
 
@@ -398,6 +437,43 @@ class Heatmap(QWidget):
         with block_signals(self.x_sigma) as x, block_signals(self.y_sigma) as y:
             x.setMaximum(max_sigma)
             y.setMaximum(max_sigma)
+
+    def set_pings(self, replay: ReplayParser) -> None:
+        map_size = replay.map_pixel_size()
+        w = self.heatmap_properties.width - 1
+        h = self.heatmap_properties.height - 1
+        kinds = Counter()
+        self.pings = []
+        for ping in replay.pings:
+            if ping["kind"] not in PING_SYMBOLS:
+                continue
+            kinds[ping["kind"]] += 1
+            army = replay.army[ping["army"]]
+            time = seconds_to_human(ping["tick"] // 10)
+            spot = {
+                "pos": (ping["x"] / map_size.width() * w, (1 - ping["y"] / map_size.height()) * h),
+                "symbol": PING_SYMBOLS[ping["kind"]],
+                "brush": pg.mkBrush(PLAYER_COLORS[int(army["PlayerColor"]) - 1]),
+                "pen": pg.mkPen("w"),
+                "data": f"{time} {army['PlayerName']}: {ping_description(ping)}",
+            }
+            self.pings.append((ping["tick"], ping["kind"], ping["army"], spot))
+        for kind, checkbox in self.ping_checkboxes.items():
+            checkbox.setText(f"{kind.capitalize()} ({kinds[kind]})")
+
+    def update_pings(self) -> None:
+        low, high = self.heatmapRangeSlider.low(), self.heatmapRangeSlider.high()
+        self.pings_scatter.setData(
+            spots=[
+                spot
+                for tick, kind, army, spot in self.pings
+                if (
+                    self.ping_checkboxes[kind].isChecked()
+                    and (army >= len(self.visible_players) or self.visible_players[army])
+                    and low < tick < high
+                )
+            ],
+        )
 
     def points_normalized(
             self,

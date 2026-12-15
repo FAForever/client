@@ -271,6 +271,9 @@ pub fn convert_body(replay_parser: parser.Parser) [*c]py.PyObject {
         "lasttick",
         "chart_data",
         "game_stats",
+        "game_results",
+        "pings",
+        "silo_builds",
     };
     const dict_values = [_][*c]py.PyObject{
         py_simple(u32, replay_parser.body_data.ticks),
@@ -280,6 +283,9 @@ pub fn convert_body(replay_parser: parser.Parser) [*c]py.PyObject {
         convert_hashmap(replay_parser.body_data.lastticks),
         convert_chart_data(replay_parser),
         convert_gamestats(replay_parser),
+        convert_object(replay_parser.body_data.game_results.items),
+        convert_object(replay_parser.body_data.pings.items),
+        convert_object(replay_parser.body_data.silo_builds.items),
     };
     inline for (dict_keys, dict_values) |key, value| {
         _ = py.PyDict_SetItemString(dict, key, value);
