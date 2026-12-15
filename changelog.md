@@ -1,6 +1,12 @@
 0.x.x
 =====
 
+0.29.1
+* Add C++ (Juice) ICE adapter support
+* Allow hiding some of the main tabs
+* Add pagination to Replays tab
+* Speedup game launch process a bit
+
 0.29.0
 * Add user notes
 * Add moderation reports
