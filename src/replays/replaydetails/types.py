@@ -20,6 +20,7 @@ class _ConvertedCommands(TypedDict):
     cmd_type: int
     blueprint: str
     upgrades: dict[str, str] | None
+    count: int
 
 
 class GameResult(TypedDict):

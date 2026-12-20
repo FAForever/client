@@ -138,6 +138,7 @@ pub const Parser = struct {
     prev_digest: ?[]const u8 = null,
     prev_command_tick: ?u32 = null,
     prev_command_type: ?u8 = null,
+    latest_commands: std.AutoHashMap(u64, usize),
 
     replay_buf: *SliceIterator,
     header_data: HeaderData,
@@ -150,6 +151,7 @@ pub const Parser = struct {
             .replay_buf = replay_buf,
             .header_data = HeaderData.init(allocator),
             .body_data = BodyData.init(allocator),
+            .latest_commands = std.AutoHashMap(u64, usize).init(allocator),
             .allocator = allocator,
         };
     }
@@ -157,6 +159,7 @@ pub const Parser = struct {
     pub fn deinit(self: *Self, allocator: Allocator) void {
         self.header_data.deinit(allocator);
         self.body_data.deinit(allocator);
+        self.latest_commands.deinit();
     }
 
     pub fn pin_lasttick(self: *Self, player: u8) ParseError!void {
@@ -209,7 +212,9 @@ pub const Parser = struct {
 
     fn process_issue_command(self: *Self, player: u8) ParseError!void {
         const units_num = utils.cast_int(u32, self.replay_buf.ptr[0..4]);
-        self.replay_buf.ignoreMany(4 * (units_num + 3));
+        self.replay_buf.ignoreMany(4 * (units_num + 1));
+        const cmd_id = self.replay_buf.read_uint32();
+        self.replay_buf.ignoreMany(4);
         const cmd_type = self.replay_buf.next().?;
 
         if (self.body_data.ticks != self.prev_command_tick or cmd_type != self.prev_command_type) {
@@ -223,12 +228,15 @@ pub const Parser = struct {
         self.process_formation();
 
         const blueprint = self.replay_buf.read_string();
-        self.replay_buf.ignoreMany(4 * 3);
+        self.replay_buf.ignoreMany(4);
+        const count = self.replay_buf.read_int(i32);
+        self.replay_buf.ignoreMany(4);
         const upgrades = try parse_next(self.replay_buf, self.allocator);
         if (upgrades.as_bool()) {
             self.replay_buf.ignoreNext();
         }
         if (self.body_data.commands.getPtr(player)) |commands_list| {
+            try self.latest_commands.put(command_key(player, cmd_id), commands_list.items.len);
             try commands_list.append(
                 self.allocator,
                 .{
@@ -236,9 +244,22 @@ pub const Parser = struct {
                     .cmd_type = cmd_type,
                     .tick = self.body_data.ticks,
                     .upgrades = upgrades,
+                    .count = count,
                 },
             );
         }
+    }
+
+    fn command_key(player: u8, cmd_id: u32) u64 {
+        return (@as(u64, player) << 32) | cmd_id;
+    }
+
+    fn change_command_count(self: *Self, player: u8, sign: i32) void {
+        const cmd_id = self.replay_buf.read_uint32();
+        const delta = self.replay_buf.read_int(i32);
+        const index = self.latest_commands.get(command_key(player, cmd_id)) orelse return;
+        const commands_list = self.body_data.commands.getPtr(player) orelse return;
+        commands_list.items[index].count +%= sign *% delta;
     }
 
     fn append_chatline(self: *Self, lua: LuaValue) ParseError!void {
@@ -440,6 +461,12 @@ pub const Parser = struct {
                 .CMDST_IssueCommand, .CMDST_IssueFactoryCommand => {
                     const player = self.player_source.?;
                     try self.process_issue_command(player);
+                },
+                .CMDST_IncreaseCommandCount => {
+                    self.change_command_count(self.player_source.?, 1);
+                },
+                .CMDST_DecreaseCommandCount => {
+                    self.change_command_count(self.player_source.?, -1);
                 },
                 .CMDST_VerifyChecksum => {
                     try self.process_checksum();

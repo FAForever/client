@@ -241,6 +241,7 @@ class ReplayParser(QObject):
         prev_digest = None
         prev_command_type = -1
         prev_command_tick = -1
+        latest_commands: dict[tuple[int, int], _ConvertedCommands] = {}
 
         move_prev_command = EUnitCommandType.MovePreviouslyIssuedCommand.value
 
@@ -310,7 +311,9 @@ class ReplayParser(QObject):
 
                 case ECmdStreamOp.CMDST_IssueCommand | ECmdStreamOp.CMDST_IssueFactoryCommand:
                     unitNums = self.binary.readUInt32()
-                    self.binary.skipRawData(4 * (unitNums + 2))
+                    self.binary.skipRawData(4 * unitNums)
+                    cmd_id = self.binary.readUInt32()
+                    self.binary.skipRawData(4)
 
                     command_type = self.binary.readUInt8()
                     self.binary.skipRawData(4)  # skip
@@ -331,7 +334,9 @@ class ReplayParser(QObject):
                         self.binary.readFloat()
 
                     bp = self.return_next_string()
-                    self.binary.skipRawData(12)  # 0x0 0x0 0x0 0x0
+                    self.binary.skipRawData(4)
+                    count = self.binary.readInt32()
+                    self.binary.skipRawData(4)
 
                     upgradeLua = self.parse_lua()
                     if upgradeLua:
@@ -343,12 +348,25 @@ class ReplayParser(QObject):
                     prev_command_tick = self.ticks
                     prev_command_type = command_type
 
-                    self.commands[player].append({
+                    command: _ConvertedCommands = {
                         "tick": self.ticks,
                         "cmd_type": command_type,
                         "blueprint": bp,
                         "upgrades": upgradeLua,
-                    })
+                        "count": count,
+                    }
+                    self.commands[player].append(command)
+                    latest_commands[(player, cmd_id)] = command
+
+                case (
+                    ECmdStreamOp.CMDST_IncreaseCommandCount
+                    | ECmdStreamOp.CMDST_DecreaseCommandCount
+                ):
+                    cmd_id = self.binary.readUInt32()
+                    delta = self.binary.readInt32()
+                    if (changed := latest_commands.get((player, cmd_id))) is not None:
+                        increase = message_op == ECmdStreamOp.CMDST_IncreaseCommandCount
+                        changed["count"] += delta if increase else -delta
 
                 case _:
                     self.binary.skipRawData(message_len - 3)

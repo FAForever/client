@@ -166,13 +166,15 @@ pub fn convert_commands(replay_parser: parser.Parser) [*c]py.PyObject {
         const commands_tuple = py.PyTuple_New(tuple_size);
         for (0.., commands.items) |i, item| {
             const dict = py.Py_BuildValue(
-                "{s:i,s:i,s:s}",
+                "{s:i,s:i,s:s,s:i}",
                 "tick",
                 item.tick,
                 "cmd_type",
                 item.cmd_type,
                 "blueprint",
                 item.blueprint.ptr,
+                "count",
+                item.count,
             );
             const upgrade = convert_lua_value(item.upgrades);
             _ = py.PyDict_SetItemString(dict, "upgrades", upgrade);

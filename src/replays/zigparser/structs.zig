@@ -93,6 +93,7 @@ pub const Command = struct {
     cmd_type: u8,
     blueprint: []const u8,
     upgrades: LuaValue,
+    count: i32,
 
     pub fn deinit(self: Self, allocator: Allocator) void {
         self.upgrades.deinit(allocator);
