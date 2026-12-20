@@ -29,6 +29,7 @@ SOFTWARE."""
 #   ... - op specific data
 # }
 from enum import Enum
+from enum import IntEnum
 from enum import IntFlag
 
 
@@ -221,6 +222,23 @@ class EUnitCommandType(Enum):
         # artificially made up
         MovePreviouslyIssuedCommand,
     ) = range(41)
+
+
+# an entity id is family << 28 | army << 20 | serial, the serial is counted per unit family and army
+ENTITY_SERIAL_MASK = 0xFFFFF
+
+
+class EntityFamily(IntEnum):
+    UNIT = 0
+    PROJECTILE = 1
+    PROP = 2
+    BLIP = 3
+    SHIELD = 4
+    OTHER = 5
+
+
+def entity_family(entity_id: int) -> int:
+    return entity_id >> 28
 
 
 class UnitRole(IntFlag):

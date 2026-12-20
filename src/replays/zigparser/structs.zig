@@ -124,6 +124,12 @@ pub const Ping = struct {
     text: []const u8,
 };
 
+pub const Reclaim = struct {
+    tick: u32,
+    source: u8,
+    prop: u32,
+};
+
 pub const SiloBuild = struct {
     tick: u32,
     army: u8,

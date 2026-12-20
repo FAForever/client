@@ -41,6 +41,12 @@ class Ping(TypedDict):
     text: str
 
 
+class Reclaim(TypedDict):
+    tick: int
+    source: int
+    prop: int
+
+
 class SiloBuild(TypedDict):
     tick: int
     army: int
@@ -58,6 +64,7 @@ class ParsedReplayBody(TypedDict):
     game_results: tuple[GameResult, ...]
     pings: tuple[Ping, ...]
     silo_builds: tuple[SiloBuild, ...]
+    reclaims: tuple[Reclaim, ...]
 
 
 class ParsedReplay(TypedDict):

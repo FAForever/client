@@ -111,6 +111,14 @@ pub const LUA_TYPE = enum(i8) {
     TABLE_END,
 };
 
+// an entity id is family << 28 | army << 20 | serial, the serial is counted per unit family
+// and army
+pub const entity_serial_mask: u32 = 0xFFFFF;
+
+pub const EntityFamily = struct {
+    pub const prop: u32 = 2;
+};
+
 // inferred from what units were ordered to do during the game
 pub const UnitRole = struct {
     pub const engineer: u8 = 1;

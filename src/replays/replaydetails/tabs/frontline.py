@@ -246,13 +246,11 @@ class TerritoryMap(QWidget):
         ]
         self.territory.setImage(self.territory_image(selected), autoLevels=False)
         self.territory.setRect(QRectF(0, 0, *self.map_size))
-        if self.show_orders.isChecked():
-            self.orders.setData(
-                pos=[(x, y) for x, y, _ in selected],
-                brush=[pg.mkBrush(self.colors[team]) for _, _, team in selected],
-            )
-        else:
-            self.orders.clear()
+        shown = selected if self.show_orders.isChecked() else []
+        self.orders.setData(
+            pos=[(x, y) for x, y, _ in shown],
+            brush=[pg.mkBrush(self.colors[team]) for _, _, team in shown],
+        )
 
     def territory_image(self, selected: list[tuple[float, float, int]]) -> np.ndarray:
         width, height = self.map_size

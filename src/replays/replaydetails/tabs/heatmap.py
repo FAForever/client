@@ -26,7 +26,9 @@ lazy import pyqtgraph as pg
 
 from src.config import Settings
 from src.fa.maps import folderForMap
+from src.fa.maps_.map_utils import get_scmap_file
 from src.fa.maps_.preview import create_large_preview
+from src.fa.maps_.props import read_map_props
 from src.qt.utils import block_signals
 from src.replays.replaydetails.helpers import ping_description
 from src.replays.replaydetails.helpers import seconds_to_human
@@ -182,9 +184,24 @@ class Heatmap(QWidget):
             pings_layout.addWidget(checkbox)
         pings_layout.addStretch()
 
+        self.reclaim_tab = QWidget()
+        self.reclaim_tab.setObjectName("overview_widget")
+        reclaim_layout = QVBoxLayout(self.reclaim_tab)
+        self.reclaim_checkbox = QCheckBox("Reclaimed props")
+        self.reclaim_checkbox.setChecked(
+            Settings.get("replaycard.heatmap/show_reclaims", default=True, type=bool),
+        )
+        self.reclaim_checkbox.checkStateChanged.connect(self.update_reclaims)
+        reclaim_layout.addWidget(self.reclaim_checkbox)
+        self.reclaim_status = QLabel()
+        self.reclaim_status.setWordWrap(True)
+        reclaim_layout.addWidget(self.reclaim_status)
+        reclaim_layout.addStretch()
+
         self.filter_tab_widget.addTab(self.players_scroll_area, "Players")
         self.filter_tab_widget.addTab(self.commands_scroll_area, "Commands")
         self.filter_tab_widget.addTab(self.pings_tab, "Pings")
+        self.filter_tab_widget.addTab(self.reclaim_tab, "Reclaim")
 
         _graphics_layout.addWidget(self.filter_tab_widget, 0, 2)
 
@@ -233,6 +250,12 @@ class Heatmap(QWidget):
         )
         self.pings_scatter.setZValue(2)
         self.viewbox.addItem(self.pings_scatter)
+
+        self.reclaim_scatter = pg.ScatterPlotItem(
+            size=7, symbol="s", hoverable=True, tip=lambda x, y, data: data,
+        )
+        self.reclaim_scatter.setZValue(2)
+        self.viewbox.addItem(self.reclaim_scatter)
 
         self.smooth_check_box = QCheckBox("Smoothing")
         smoothing = Settings.get("replaycard.heatmap/smoothing", True, type=bool)
@@ -325,6 +348,7 @@ class Heatmap(QWidget):
 
         self.pts_norm = []
         self.pings: list[tuple[int, str, int, dict]] = []
+        self.reclaims: list[tuple[int, int, dict]] = []
 
     def initialize(self, replay: ReplayParser) -> None:
         self.set_pts(replay)
@@ -383,6 +407,7 @@ class Heatmap(QWidget):
                 "hidden_pings",
                 [kind for kind, box in self.ping_checkboxes.items() if not box.isChecked()],
             )
+            group.setValue("show_reclaims", self.reclaim_checkbox.isChecked())
 
     def on_foreground_checked(self, state: Qt.CheckState) -> None:
         show = state == Qt.CheckState.Checked
@@ -402,6 +427,7 @@ class Heatmap(QWidget):
 
     def generate_new_heatmap(self) -> None:
         self.update_pings()
+        self.update_reclaims()
         if len(self.pts_norm) == 0:
             return
 
@@ -511,7 +537,9 @@ class Heatmap(QWidget):
         folder = folderForMap(replay.map_folder_name())
         if folder is None or not os.path.exists(folder):
             self.foreground_image.setPixmap(QPixmap())
+            self.set_reclaims(replay, None)
             return
+        self.set_reclaims(replay, get_scmap_file(folder))
         scale = self.heatmap_properties.get_scale()
         pixmap = create_large_preview(folder, scale=scale).scaled(
             self.heatmap_properties.size(),
@@ -519,6 +547,54 @@ class Heatmap(QWidget):
             Qt.TransformationMode.SmoothTransformation,
         )
         self.foreground_image.setPixmap(pixmap.transformed(self.rotate_transform))
+
+    def set_reclaims(self, replay: ReplayParser, scmap: str | None) -> None:
+        self.reclaims = []
+        props = None if scmap is None else read_map_props(scmap)
+        if props is None:
+            self.reclaim_status.setText("Shown once the map is downloaded.")
+            self.update_reclaims()
+            return
+
+        map_size = replay.map_pixel_size()
+        w = self.heatmap_properties.width - 1
+        h = self.heatmap_properties.height - 1
+        reclaimed = set()
+        for reclaim in replay.reclaims:
+            prop_id, source = reclaim["prop"], reclaim["source"]
+            # props made during the game, such as wrecks, aren't in the map
+            if prop_id >= len(props) or (prop_id, source) in reclaimed or source not in replay.army:
+                continue
+            reclaimed.add((prop_id, source))
+            prop = props[prop_id]
+            army = replay.army[source]
+            name = os.path.basename(prop.blueprint).removesuffix(".bp")
+            spot = {
+                "pos": (prop.x / map_size.width() * w, (1 - prop.z / map_size.height()) * h),
+                "brush": pg.mkBrush(PLAYER_COLORS[int(army["PlayerColor"]) - 1]),
+                "pen": pg.mkPen("k"),
+                "data": f"{seconds_to_human(reclaim['tick'] // 10)} {army['PlayerName']}: {name}",
+            }
+            self.reclaims.append((reclaim["tick"], source, spot))
+        self.reclaim_status.setText(
+            f"{len(self.reclaims)} props of the map were ordered to be reclaimed. "
+            "Wrecks of units aren't shown.",
+        )
+        self.update_reclaims()
+
+    def update_reclaims(self) -> None:
+        low, high = self.heatmapRangeSlider.low(), self.heatmapRangeSlider.high()
+        self.reclaim_scatter.setData(
+            spots=[
+                spot
+                for tick, source, spot in self.reclaims
+                if (
+                    self.reclaim_checkbox.isChecked()
+                    and (source >= len(self.visible_players) or self.visible_players[source])
+                    and low < tick < high
+                )
+            ],
+        )
 
     def make_image_data(self, pts: Counter[tuple[int, int]]) -> pg.numpy.ndarray:
         pixels = pg.numpy.zeros((self.heatmap_properties.width, self.heatmap_properties.height))

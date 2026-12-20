@@ -15,12 +15,15 @@ const ParseError = structs.ParseError;
 const Ping = structs.Ping;
 const PlayerGameStats = structs.PlayerGameStats;
 const Point = structs.Point;
+const Reclaim = structs.Reclaim;
 const SiloBuild = structs.SiloBuild;
 
 const LUA_TYPE = @import("replayformat.zig").LUA_TYPE;
 const STITARGET = @import("replayformat.zig").STITARGET;
 const CommandType = @import("replayformat.zig").UnitCommandType;
 const UnitRole = @import("replayformat.zig").UnitRole;
+const EntityFamily = @import("replayformat.zig").EntityFamily;
+const entity_serial_mask = @import("replayformat.zig").entity_serial_mask;
 const Operation = @import("replayformat.zig").Operation;
 
 const SliceIterator = @import("sliceiterator.zig").SliceIterator;
@@ -88,6 +91,7 @@ pub const BodyData = struct {
     game_results: std.ArrayList(GameResult),
     pings: std.ArrayList(Ping),
     silo_builds: std.ArrayList(SiloBuild),
+    reclaims: std.ArrayList(Reclaim),
 
     pub fn init(allocator: Allocator) Self {
         return Self{
@@ -100,6 +104,7 @@ pub const BodyData = struct {
             .game_results = .empty,
             .pings = .empty,
             .silo_builds = .empty,
+            .reclaims = .empty,
         };
     }
 
@@ -128,6 +133,7 @@ pub const BodyData = struct {
         self.game_results.deinit(allocator);
         self.pings.deinit(allocator);
         self.silo_builds.deinit(allocator);
+        self.reclaims.deinit(allocator);
     }
 };
 
@@ -201,7 +207,16 @@ pub const Parser = struct {
                 try self.point_groups.append(self.allocator, group);
             },
             STITARGET.Entity => {
-                self.replay_buf.ignoreMany(4);
+                const entity = self.replay_buf.read_uint32();
+                if (command_type == @intFromEnum(CommandType.Reclaim) and
+                    entity >> 28 == EntityFamily.prop)
+                {
+                    try self.body_data.reclaims.append(self.allocator, .{
+                        .tick = self.body_data.ticks,
+                        .source = self.player_source.?,
+                        .prop = entity & entity_serial_mask,
+                    });
+                }
             },
             STITARGET.NONE => {},
         }

@@ -47,16 +47,20 @@ from src.fa.replay import uncompress
 from src.mapGenerator.mapgenUtils import isGeneratedMap
 from src.replays.replaydetails.chatnotifiers import ACU_UPGRADE_NOTIFIERS
 from src.replays.replaydetails.helpers import seconds_to_human
+from src.replays.replaydetails.replayformat import ENTITY_SERIAL_MASK
 from src.replays.replaydetails.replayformat import LUA_TYPE
 from src.replays.replaydetails.replayformat import STITARGET
 from src.replays.replaydetails.replayformat import ECmdStreamOp
+from src.replays.replaydetails.replayformat import EntityFamily
 from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.replayformat import UnitRole
+from src.replays.replaydetails.replayformat import entity_family
 from src.replays.replaydetails.tabs.gamestats_types import GameStats
 from src.replays.replaydetails.types import GameResult
 from src.replays.replaydetails.types import OrderPoint
 from src.replays.replaydetails.types import ParsedReplay
 from src.replays.replaydetails.types import Ping
+from src.replays.replaydetails.types import Reclaim
 from src.replays.replaydetails.types import SiloBuild
 from src.replays.replaydetails.types import _ConvertedCommands
 from src.replays.replaydetails.utils import PLAYER_COLORS
@@ -136,6 +140,7 @@ class ReplayParser(QObject):
         self.game_results: list[GameResult] = []
         self.pings: list[Ping] = []
         self.silo_builds: list[SiloBuild] = []
+        self.reclaims: list[Reclaim] = []
 
     def set_file(self, file: str) -> None:
         self.filename = file
@@ -350,7 +355,7 @@ class ReplayParser(QObject):
                     if stitarget == STITARGET.NONE:
                         pass
                     elif stitarget == STITARGET.Entity:
-                        self.binary.readUInt32()
+                        self.append_reclaim(command_type, self.binary.readUInt32(), player)
                     elif stitarget == STITARGET.Position:
                         (x, _, z) = (self.binary.readFloat() for _ in range(3))
                         points.append((self.ticks, x, z, command_type, player))
@@ -464,6 +469,15 @@ class ReplayParser(QObject):
             return
         if (army := self.army_positions.get((entity_id >> 20) & 0xFF)) is not None:
             self.silo_builds.append({"tick": self.ticks, "army": army, "kind": kind})
+
+    def append_reclaim(self, command_type: int, entity_id: int, source: int) -> None:
+        if (
+            command_type == EUnitCommandType.Reclaim.value
+            and entity_family(entity_id) == EntityFamily.PROP
+        ):
+            self.reclaims.append({
+                "tick": self.ticks, "source": source, "prop": entity_id & ENTITY_SERIAL_MASK,
+            })
 
     def append_chatline(self, function: str, lua: dict) -> None:
         if function != "GiveResourcesToPlayer" or "Msg" not in lua:
@@ -722,6 +736,7 @@ class ReplayParser(QObject):
         self.game_results = parsed["body"]["game_results"]
         self.pings = parsed["body"]["pings"]
         self.silo_builds = parsed["body"]["silo_builds"]
+        self.reclaims = parsed["body"]["reclaims"]
 
         return True
 
