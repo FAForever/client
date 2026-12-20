@@ -5,13 +5,9 @@ from collections.abc import Sequence
 
 from PyQt6.QtCore import QSize
 from PyQt6.QtCore import Qt
-from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QIcon
-from PyQt6.QtGui import QPixmap
-from PyQt6.QtWidgets import QAbstractButton
 from PyQt6.QtWidgets import QAbstractItemView
-from PyQt6.QtWidgets import QButtonGroup
 from PyQt6.QtWidgets import QCheckBox
 from PyQt6.QtWidgets import QComboBox
 from PyQt6.QtWidgets import QGraphicsSceneWheelEvent
@@ -33,10 +29,12 @@ from src.qt.graphics.plotstyle import apply_colors
 from src.qt.utils import block_signals
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.pixmaps import units_pixmaps
+from src.replays.replaydetails.playerfilter import PlayerFilterPanel
+from src.replays.replaydetails.playerfilter import color_icon
+from src.replays.replaydetails.playerfilter import player_color
 from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.replayreader import ReplayParser
 from src.replays.replaydetails.types import _ConvertedCommands
-from src.replays.replaydetails.utils import PLAYER_COLORS
 
 BUILD = EUnitCommandType.BuildMobile.value
 FACTORY_BUILD = EUnitCommandType.BuildFactory.value
@@ -49,7 +47,6 @@ TECH_PALETTE_INDEX = {"T1": 0, "T2": 2, "T3": 3, "EX": 1}
 SEGMENT_GAP = 600
 ROW_HEIGHT = 22
 OPENING_MERGE_GAP = 300
-FILTER_MIN_WIDTH = 220
 
 CATEGORIES = (
     "Engineers", "Economy", "Land", "Air", "Naval", "Experimental", "Defence & artillery", "Other",
@@ -122,16 +119,6 @@ def mex_spot_ticks(
             spots.add(spot)
             ticks.append(command["tick"])
     return ticks
-
-
-def player_color(replay: ReplayParser, army: int) -> str:
-    return PLAYER_COLORS[int(replay.army[army]["PlayerColor"]) - 1]
-
-
-def color_icon(replay: ReplayParser, army: int) -> QIcon:
-    pixmap = QPixmap(10, 10)
-    pixmap.fill(QColor(player_color(replay, army)))
-    return QIcon(pixmap)
 
 
 def unit_label(names: dict[str, str], blueprint: str) -> str:
@@ -485,64 +472,6 @@ class OpeningOrders(QWidget):
                 self.table.setItem(row, column, item)
 
 
-class PlayerFilter(QWidget):
-    changed = pyqtSignal()
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.setObjectName("overview_widget")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        layout = QVBoxLayout(self)
-        self.select_all = QCheckBox("Select All")
-        self.select_all.setChecked(True)
-        layout.addWidget(self.select_all)
-        layout.addSpacing(6)
-        self.players_layout = QVBoxLayout()
-        layout.addLayout(self.players_layout)
-        layout.addStretch()
-
-        self.group = QButtonGroup(self)
-        self.group.setExclusive(False)
-        self.group.addButton(self.select_all)
-        self.group.buttonToggled.connect(self.on_toggled)
-        self.checkboxes: dict[int, QCheckBox] = {}
-
-    def set_players(self, replay: ReplayParser, teams: list[list[int]]) -> None:
-        for checkbox in self.checkboxes.values():
-            self.group.removeButton(checkbox)
-            checkbox.hide()
-            checkbox.deleteLater()
-        while self.players_layout.takeAt(0) is not None:
-            pass
-        self.checkboxes = {}
-        with block_signals(self.group):
-            self.select_all.setChecked(True)
-
-        separate_teams = any(len(team) > 1 for team in teams)
-        for team in teams:
-            for army in team:
-                checkbox = QCheckBox(str(replay.army[army]["PlayerName"]))
-                checkbox.setIcon(color_icon(replay, army))
-                checkbox.setChecked(True)
-                self.group.addButton(checkbox)
-                self.players_layout.addWidget(checkbox)
-                self.checkboxes[army] = checkbox
-            if separate_teams:
-                self.players_layout.addSpacing(12)
-
-    def on_toggled(self, button: QAbstractButton, checked: bool) -> None:
-        with block_signals(self.group):
-            if button is self.select_all:
-                for checkbox in self.checkboxes.values():
-                    checkbox.setChecked(checked)
-            else:
-                self.select_all.setChecked(all(box.isChecked() for box in self.checkboxes.values()))
-        self.changed.emit()
-
-    def visible(self) -> set[int]:
-        return {army for army, checkbox in self.checkboxes.items() if checkbox.isChecked()}
-
-
 class BuildOrderTab(QWidget):
     def __init__(self) -> None:
         super().__init__()
@@ -583,16 +512,11 @@ class BuildOrderTab(QWidget):
         self.details.addTab(self.mex_plot, "Mass extractors")
         self.details.addTab(self.timeline, "Timeline")
 
-        self.player_filter = PlayerFilter()
+        self.player_filter = PlayerFilterPanel()
         self.player_filter.changed.connect(self.show_players)
-        self.filter_scroll = QScrollArea()
-        self.filter_scroll.setWidgetResizable(True)
-        self.filter_scroll.setWidget(self.player_filter)
-        filter_tabs = QTabWidget()
-        filter_tabs.addTab(self.filter_scroll, "Players")
         content = QHBoxLayout()
         content.addWidget(self.details, 1)
-        content.addWidget(filter_tabs)
+        content.addWidget(self.player_filter)
         layout.addLayout(content)
 
         self.replay = ReplayParser()
@@ -614,10 +538,6 @@ class BuildOrderTab(QWidget):
             for army in self.armies
         }
         self.player_filter.set_players(replay, [team for team in teams if team])
-        # a scroll area doesn't widen to its content by itself
-        scrollbar = self.filter_scroll.verticalScrollBar().sizeHint().width()
-        content_width = self.player_filter.sizeHint().width() + scrollbar
-        self.filter_scroll.setMinimumWidth(max(FILTER_MIN_WIDTH, content_width))
         self.categories.set_orders(replay, self.armies, self.orders)
         self.show_players()
 
