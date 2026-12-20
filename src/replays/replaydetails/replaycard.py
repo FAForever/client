@@ -94,7 +94,8 @@ class ReplayDetailsCard(QtWidgets.QDialog):
     ) -> None:
         super().__init__(parent)
         window_flags = (
-            self.windowFlags()
+            self.windowFlags() & ~QtCore.Qt.WindowType.WindowType_Mask
+            | QtCore.Qt.WindowType.Window
             | QtCore.Qt.WindowType.WindowTitleHint
             | QtCore.Qt.WindowType.WindowMaximizeButtonHint
             | QtCore.Qt.WindowType.WindowCloseButtonHint
