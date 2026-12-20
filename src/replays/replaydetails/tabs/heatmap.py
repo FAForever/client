@@ -33,6 +33,7 @@ from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.rangeslider import RangeSlider
 from src.replays.replaydetails.replayformat import cmdTypeToString
 from src.replays.replaydetails.replayreader import ReplayParser
+from src.replays.replaydetails.types import OrderPoint
 from src.replays.replaydetails.utils import PLAYER_COLORS
 
 if getattr(sys, "frozen", False):
@@ -477,7 +478,7 @@ class Heatmap(QWidget):
 
     def points_normalized(
             self,
-            pts: list[tuple[int, float, float, int, int]],
+            pts: list[OrderPoint],
             max_x: float,
             max_y: float,
     ) -> list[tuple[int, int, int, int, int]]:
@@ -496,7 +497,7 @@ class Heatmap(QWidget):
                 cmd_type,
                 source,
             )
-            for tick, x, y, cmd_type, source in pts
+            for tick, x, y, cmd_type, source, _ in pts
         ]
 
     def create_heatmap(self, ticks: int) -> None:

@@ -29,6 +29,7 @@ SOFTWARE."""
 #   ... - op specific data
 # }
 from enum import Enum
+from enum import IntFlag
 
 
 class ECmdStreamOp:
@@ -220,6 +221,16 @@ class EUnitCommandType(Enum):
         # artificially made up
         MovePreviouslyIssuedCommand,
     ) = range(41)
+
+
+class UnitRole(IntFlag):
+    # inferred from what units were ordered to do during the game
+    ENGINEER = 1
+    FACTORY = 2
+    STRUCTURE = 4
+    ARMY = 8
+    # a rally point set on a factory
+    RALLY = 16
 
 
 class STITARGET:

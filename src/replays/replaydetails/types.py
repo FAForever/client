@@ -3,6 +3,9 @@ from typing import TypedDict
 
 from src.replays.replaydetails.tabs.gamestats_types import GameStats
 
+# tick, x, y, command type, command source, unit roles of the ordered units
+type OrderPoint = tuple[int, float, float, int, int, int]
+
 
 class ParsedReplayHeader(TypedDict):
     patch: str
@@ -47,7 +50,7 @@ class SiloBuild(TypedDict):
 class ParsedReplayBody(TypedDict):
     ticks: int
     commands: dict[int, tuple[_ConvertedCommands, ...]]
-    points: list[tuple[int, float, float, int, int]]
+    points: list[OrderPoint]
     chatlines: tuple[tuple[int, str, str, str, int], ...]
     lasttick: dict[int, int]
     chart_data: dict[int, list[int]]

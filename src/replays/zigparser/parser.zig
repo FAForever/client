@@ -20,6 +20,7 @@ const SiloBuild = structs.SiloBuild;
 const LUA_TYPE = @import("replayformat.zig").LUA_TYPE;
 const STITARGET = @import("replayformat.zig").STITARGET;
 const CommandType = @import("replayformat.zig").UnitCommandType;
+const UnitRole = @import("replayformat.zig").UnitRole;
 const Operation = @import("replayformat.zig").Operation;
 
 const SliceIterator = @import("sliceiterator.zig").SliceIterator;
@@ -139,6 +140,12 @@ pub const Parser = struct {
     prev_command_tick: ?u32 = null,
     prev_command_type: ?u8 = null,
     latest_commands: std.AutoHashMap(u64, usize),
+    // units of every order, to tell the roles of ordered units once the game is parsed
+    group_units: std.ArrayList(u32) = .empty,
+    group_ranges: std.ArrayList([2]usize) = .empty,
+    latest_groups: std.AutoHashMap(u64, u32),
+    unit_roles: std.AutoHashMap(u32, u8),
+    point_groups: std.ArrayList(u32) = .empty,
 
     replay_buf: *SliceIterator,
     header_data: HeaderData,
@@ -152,6 +159,8 @@ pub const Parser = struct {
             .header_data = HeaderData.init(allocator),
             .body_data = BodyData.init(allocator),
             .latest_commands = std.AutoHashMap(u64, usize).init(allocator),
+            .latest_groups = std.AutoHashMap(u64, u32).init(allocator),
+            .unit_roles = std.AutoHashMap(u32, u8).init(allocator),
             .allocator = allocator,
         };
     }
@@ -160,14 +169,18 @@ pub const Parser = struct {
         self.header_data.deinit(allocator);
         self.body_data.deinit(allocator);
         self.latest_commands.deinit();
+        self.group_units.deinit(allocator);
+        self.group_ranges.deinit(allocator);
+        self.latest_groups.deinit();
+        self.unit_roles.deinit();
+        self.point_groups.deinit(allocator);
     }
 
     pub fn pin_lasttick(self: *Self, player: u8) ParseError!void {
         try self.body_data.lastticks.put(player, self.body_data.ticks);
     }
 
-    pub fn process_command_target(self: *Self, command_type: u8) ParseError!void {
-        self.replay_buf.ignoreMany(4);
+    pub fn process_command_target(self: *Self, command_type: u8, group: u32) ParseError!void {
         const stitarget: STITARGET = @enumFromInt(self.replay_buf.next().?);
 
         switch (stitarget) {
@@ -185,6 +198,7 @@ pub const Parser = struct {
                         .source = self.player_source.?,
                     },
                 );
+                try self.point_groups.append(self.allocator, group);
             },
             STITARGET.Entity => {
                 self.replay_buf.ignoreMany(4);
@@ -210,12 +224,16 @@ pub const Parser = struct {
         }
     }
 
-    fn process_issue_command(self: *Self, player: u8) ParseError!void {
-        const units_num = utils.cast_int(u32, self.replay_buf.ptr[0..4]);
-        self.replay_buf.ignoreMany(4 * (units_num + 1));
+    fn process_issue_command(self: *Self, player: u8, factory_command: bool) ParseError!void {
+        const units_num = self.replay_buf.read_uint32();
+        const units_start = self.group_units.items.len;
+        for (0..units_num) |_| {
+            try self.group_units.append(self.allocator, self.replay_buf.read_uint32());
+        }
         const cmd_id = self.replay_buf.read_uint32();
         self.replay_buf.ignoreMany(4);
         const cmd_type = self.replay_buf.next().?;
+        const group = try self.add_unit_group(player, cmd_id, cmd_type, units_start, factory_command);
 
         if (self.body_data.ticks != self.prev_command_tick or cmd_type != self.prev_command_type) {
             try self.append_chart_data(player);
@@ -223,7 +241,8 @@ pub const Parser = struct {
         self.prev_command_tick = self.body_data.ticks;
         self.prev_command_type = cmd_type;
 
-        try self.process_command_target(cmd_type);
+        self.replay_buf.ignoreMany(4);
+        try self.process_command_target(cmd_type, group);
         self.replay_buf.ignoreNext();
         self.process_formation();
 
@@ -247,6 +266,62 @@ pub const Parser = struct {
                     .count = count,
                 },
             );
+        }
+    }
+
+    const rally_group = std.math.maxInt(u32);
+    const unknown_group = rally_group - 1;
+
+    fn add_unit_group(
+        self: *Self,
+        player: u8,
+        cmd_id: u32,
+        cmd_type: u8,
+        units_start: usize,
+        factory_command: bool,
+    ) ParseError!u32 {
+        const role: u8 = if (factory_command) UnitRole.factory else switch (cmd_type) {
+            @intFromEnum(CommandType.BuildMobile) => UnitRole.engineer,
+            @intFromEnum(CommandType.BuildFactory) => UnitRole.factory,
+            @intFromEnum(CommandType.Upgrade) => UnitRole.structure,
+            else => 0,
+        };
+        if (role != 0) {
+            for (self.group_units.items[units_start..]) |unit| {
+                const entry = try self.unit_roles.getOrPut(unit);
+                entry.value_ptr.* = if (entry.found_existing) entry.value_ptr.* | role else role;
+            }
+        }
+        // positions of a factory's orders like this one are its rally points
+        var group: u32 = rally_group;
+        if (factory_command) {
+            self.group_units.shrinkRetainingCapacity(units_start);
+        } else {
+            group = @intCast(self.group_ranges.items.len);
+            try self.group_ranges.append(
+                self.allocator,
+                .{ units_start, self.group_units.items.len },
+            );
+        }
+        try self.latest_groups.put(command_key(player, cmd_id), group);
+        return group;
+    }
+
+    fn assign_roles(self: *Self) ParseError!void {
+        const group_roles = try self.allocator.alloc(u8, self.group_ranges.items.len);
+        defer self.allocator.free(group_roles);
+        for (self.group_ranges.items, group_roles) |range, *roles| {
+            roles.* = 0;
+            for (self.group_units.items[range[0]..range[1]]) |unit| {
+                roles.* |= self.unit_roles.get(unit) orelse UnitRole.army;
+            }
+        }
+        for (self.body_data.points.items, self.point_groups.items) |*point, group| {
+            point.roles = switch (group) {
+                rally_group => UnitRole.rally,
+                unknown_group => 0,
+                else => group_roles[group],
+            };
         }
     }
 
@@ -456,11 +531,14 @@ pub const Parser = struct {
                     try self.pin_lasttick(self.player_source.?);
                 },
                 .CMDST_SetCommandTarget => {
-                    try self.process_command_target(moved_cmd);
+                    const cmd_id = self.replay_buf.read_uint32();
+                    const key = command_key(self.player_source.?, cmd_id);
+                    const group = self.latest_groups.get(key) orelse unknown_group;
+                    try self.process_command_target(moved_cmd, group);
                 },
                 .CMDST_IssueCommand, .CMDST_IssueFactoryCommand => {
                     const player = self.player_source.?;
-                    try self.process_issue_command(player);
+                    try self.process_issue_command(player, message_op == .CMDST_IssueFactoryCommand);
                 },
                 .CMDST_IncreaseCommandCount => {
                     self.change_command_count(self.player_source.?, 1);
@@ -482,6 +560,7 @@ pub const Parser = struct {
                 },
             }
         }
+        try self.assign_roles();
     }
 
     fn process_checksum(self: *Self) ParseError!void {

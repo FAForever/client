@@ -51,8 +51,10 @@ from src.replays.replaydetails.replayformat import LUA_TYPE
 from src.replays.replaydetails.replayformat import STITARGET
 from src.replays.replaydetails.replayformat import ECmdStreamOp
 from src.replays.replaydetails.replayformat import EUnitCommandType
+from src.replays.replaydetails.replayformat import UnitRole
 from src.replays.replaydetails.tabs.gamestats_types import GameStats
 from src.replays.replaydetails.types import GameResult
+from src.replays.replaydetails.types import OrderPoint
 from src.replays.replaydetails.types import ParsedReplay
 from src.replays.replaydetails.types import Ping
 from src.replays.replaydetails.types import SiloBuild
@@ -120,7 +122,7 @@ class ReplayParser(QObject):
         self.last_activity: dict[int, int] = {}
         self.army = {}
         self.army_positions: dict[int, int] = {}
-        self.pts: list[tuple[int, float, float, int, int]] = []
+        self.pts: list[OrderPoint] = []
 
         self.CPM = Counter()
         self.chatLine: list[tuple[int, str, str, str, int]] = []
@@ -243,8 +245,20 @@ class ReplayParser(QObject):
         prev_command_type = -1
         prev_command_tick = -1
         latest_commands: dict[tuple[int, int], _ConvertedCommands] = {}
+        # units of every order, to tell the roles of ordered units once the game is parsed
+        unit_groups: list[list[int]] = []
+        latest_groups: dict[tuple[int, int], int] = {}
+        unit_roles: dict[int, UnitRole] = {}
+        points: list[tuple[int, float, float, int, int]] = []
+        point_groups: list[int | None] = []
+        rally_group = -1
 
         move_prev_command = EUnitCommandType.MovePreviouslyIssuedCommand.value
+        role_commands = {
+            EUnitCommandType.BuildMobile.value: UnitRole.ENGINEER,
+            EUnitCommandType.BuildFactory.value: UnitRole.FACTORY,
+            EUnitCommandType.Upgrade.value: UnitRole.STRUCTURE,
+        }
 
         while not self.binary.atEnd():
             message_op = self.binary.readUInt8()
@@ -270,7 +284,7 @@ class ReplayParser(QObject):
                     prev_tick = tick_num
 
                 case ECmdStreamOp.CMDST_SetCommandTarget:
-                    self.binary.readUInt32()
+                    cmd_id = self.binary.readUInt32()
                     stitarget = self.binary.readUInt8()
 
                     if stitarget == STITARGET.NONE:
@@ -281,7 +295,8 @@ class ReplayParser(QObject):
                         (x, _, z) = (self.binary.readFloat() for _ in range(3))
                         # although it is possible to track which command was moved
                         # it's nice to be able to handle those separately
-                        self.pts.append((self.ticks, x, z, move_prev_command, player))
+                        points.append((self.ticks, x, z, move_prev_command, player))
+                        point_groups.append(latest_groups.get((player, cmd_id)))
                     else:
                         raise ReplayException("Not valid stitarget", stitarget)
 
@@ -312,11 +327,23 @@ class ReplayParser(QObject):
 
                 case ECmdStreamOp.CMDST_IssueCommand | ECmdStreamOp.CMDST_IssueFactoryCommand:
                     unitNums = self.binary.readUInt32()
-                    self.binary.skipRawData(4 * unitNums)
+                    units = [self.binary.readUInt32() for _ in range(unitNums)]
                     cmd_id = self.binary.readUInt32()
                     self.binary.skipRawData(4)
 
                     command_type = self.binary.readUInt8()
+                    factory_command = message_op == ECmdStreamOp.CMDST_IssueFactoryCommand
+                    role = UnitRole.FACTORY if factory_command else role_commands.get(command_type)
+                    if role is not None:
+                        for unit in units:
+                            unit_roles[unit] = unit_roles.get(unit, UnitRole(0)) | role
+                    # positions of a factory's orders like this one are its rally points
+                    if factory_command:
+                        group = rally_group
+                    else:
+                        group = len(unit_groups)
+                        unit_groups.append(units)
+                    latest_groups[(player, cmd_id)] = group
                     self.binary.skipRawData(4)  # skip
                     stitarget = self.binary.readUInt8()
 
@@ -326,7 +353,8 @@ class ReplayParser(QObject):
                         self.binary.readUInt32()
                     elif stitarget == STITARGET.Position:
                         (x, _, z) = (self.binary.readFloat() for _ in range(3))
-                        self.pts.append((self.ticks, x, z, command_type, player))
+                        points.append((self.ticks, x, z, command_type, player))
+                        point_groups.append(group)
 
                     self.binary.skipRawData(1)  # 0x00
                     formation = self.binary.readInt32()
@@ -372,6 +400,15 @@ class ReplayParser(QObject):
                 case _:
                     self.binary.skipRawData(message_len - 3)
 
+        group_roles = {rally_group: UnitRole.RALLY}
+        for index, units in enumerate(unit_groups):
+            group_roles[index] = UnitRole(0)
+            for unit in units:
+                group_roles[index] |= unit_roles.get(unit, UnitRole.ARMY)
+        self.pts = [
+            (*point, 0 if group is None else int(group_roles[group]))
+            for point, group in zip(points, point_groups)
+        ]
         self.replayPercentage.emit(100)
 
     def process_moderator_event(self, function: str, lua: dict) -> None:

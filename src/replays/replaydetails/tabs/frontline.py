@@ -28,14 +28,14 @@ from src.qt.graphics.plotstyle import apply_colors
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.playerfilter import PlayerFilterPanel
 from src.replays.replaydetails.replayformat import EUnitCommandType
+from src.replays.replaydetails.replayformat import UnitRole
 from src.replays.replaydetails.replayreader import ReplayParser
+from src.replays.replaydetails.types import OrderPoint
 
 if getattr(sys, "frozen", False):
     lazy from scipy_ndimage.ndimage._filters import gaussian_filter
 else:
     lazy from scipy.ndimage import gaussian_filter
-
-type Point = tuple[int, float, float, int, int]
 
 BUILD = EUnitCommandType.BuildMobile.value
 MOVEMENT = frozenset(
@@ -54,6 +54,12 @@ PLAYBACK_STEP = 10
 PLAYBACK_INTERVAL = 120
 TUG_STEP = 300
 MIN_ORDERS = 3
+ROLE_CHOICES = {
+    "Army": UnitRole.ARMY,
+    "Engineers": UnitRole.ENGINEER,
+    "Factory rally points": UnitRole.RALLY,
+}
+DEFAULT_ROLES = UnitRole.ARMY | UnitRole.RALLY
 
 
 def team_colors(count: int) -> list[QColor]:
@@ -70,11 +76,11 @@ def teams_legend(replay: ReplayParser, teams: list[list[int]], colors: list[QCol
 
 
 def base_positions(
-    points: Sequence[Point],
+    points: Sequence[OrderPoint],
     teams: list[list[int]],
 ) -> list[tuple[float, float]] | None:
     first_builds: dict[int, tuple[float, float]] = {}
-    for _, x, y, cmd_type, source in points:
+    for _, x, y, cmd_type, source, _ in points:
         if cmd_type == BUILD:
             first_builds.setdefault(source, (x, y))
     bases = []
@@ -90,10 +96,11 @@ def base_positions(
 
 
 def tug_of_war(
-    points: Sequence[Point],
+    points: Sequence[OrderPoint],
     teams: list[list[int]],
     ticks: int,
     window: int,
+    roles: int,
 ) -> tuple[list[float], list[float], list[float]] | None:
     if len(teams) != 2 or (bases := base_positions(points, teams)) is None:
         return None
@@ -104,8 +111,8 @@ def tug_of_war(
 
     team_of = {army: index for index, team in enumerate(teams) for army in team}
     progress: list[list[tuple[int, float]]] = [[], []]
-    for tick, x, y, cmd_type, source in points:
-        if cmd_type in MOVEMENT and source in team_of:
+    for tick, x, y, cmd_type, source, unit_roles in points:
+        if cmd_type in MOVEMENT and unit_roles & roles and source in team_of:
             progress[team_of[source]].append((tick, ((x - ax) * dx + (y - ay) * dy) / length2))
 
     times = list(range(0, ticks + 1, TUG_STEP))
@@ -125,7 +132,7 @@ def tug_of_war(
 class TerritoryMap(QWidget):
     def __init__(self) -> None:
         super().__init__()
-        self.points: list[Point] = []
+        self.points: list[OrderPoint] = []
         self.team_of: dict[int, int] = {}
         self.colors: list[QColor] = []
         self.map_size = (1.0, 1.0)
@@ -176,6 +183,7 @@ class TerritoryMap(QWidget):
         self.timer.setInterval(PLAYBACK_INTERVAL)
         self.timer.timeout.connect(self.step)
         self.visible: set[int] = set()
+        self.roles = DEFAULT_ROLES
 
     def set_replay(self, replay: ReplayParser, teams: list[list[int]]) -> None:
         self.play.setChecked(False)
@@ -226,12 +234,15 @@ class TerritoryMap(QWidget):
         shown_start, shown_end = seconds_to_human(max(start, 0) // 10), seconds_to_human(end // 10)
         self.time_label.setText(f"{shown_start} – {shown_end}")
 
-        kinds = MOVEMENT | {BUILD} if self.count_builds.isChecked() else MOVEMENT
+        count_builds = self.count_builds.isChecked()
         selected = [
             (x, y, self.team_of[source])
-            for tick, x, y, cmd_type, source in self.points
-            if start < tick <= end and cmd_type in kinds
-            and source in self.team_of and source in self.visible
+            for tick, x, y, cmd_type, source, roles in self.points
+            if start < tick <= end and source in self.team_of and source in self.visible
+            and (
+                count_builds if cmd_type == BUILD
+                else cmd_type in MOVEMENT and roles & self.roles
+            )
         ]
         self.territory.setImage(self.territory_image(selected), autoLevels=False)
         self.territory.setRect(QRectF(0, 0, *self.map_size))
@@ -314,6 +325,7 @@ class TugOfWar(QWidget):
         self.replay = ReplayParser()
         self.teams: list[list[int]] = []
         self.visible: set[int] = set()
+        self.roles = DEFAULT_ROLES
 
     def set_replay(self, replay: ReplayParser, teams: list[list[int]]) -> None:
         self.replay = replay
@@ -324,7 +336,8 @@ class TugOfWar(QWidget):
         self.plot.clear()
         teams = [[army for army in team if army in self.visible] for team in self.teams]
         points = [point for point in self.replay.pts if point[4] in self.visible]
-        result = tug_of_war(points, teams, self.replay.ticks, self.window.value() * 600)
+        window = self.window.value() * 600
+        result = tug_of_war(points, teams, self.replay.ticks, window, self.roles)
         if result is None:
             self.stack.setCurrentWidget(self.message)
             return
@@ -366,6 +379,19 @@ class FrontLineTab(QWidget):
 
         self.player_filter = PlayerFilterPanel()
         self.player_filter.changed.connect(self.update_filters)
+        roles = QWidget()
+        roles.setObjectName("overview_widget")
+        roles_layout = QVBoxLayout(roles)
+        roles_layout.addWidget(QLabel("Count orders given to:"))
+        self.role_checkboxes: dict[UnitRole, QCheckBox] = {}
+        for label, role in ROLE_CHOICES.items():
+            checkbox = QCheckBox(label)
+            checkbox.setChecked(bool(role & DEFAULT_ROLES))
+            checkbox.toggled.connect(self.update_filters)
+            roles_layout.addWidget(checkbox)
+            self.role_checkboxes[role] = checkbox
+        roles_layout.addStretch()
+        self.player_filter.addTab(roles, "Orders")
         content = QHBoxLayout()
         content.addWidget(self.views, 1)
         content.addWidget(self.player_filter)
@@ -386,8 +412,13 @@ class FrontLineTab(QWidget):
         self.territory.set_map_background(replay)
 
     def set_filters(self) -> None:
+        roles = UnitRole(0)
+        for role, checkbox in self.role_checkboxes.items():
+            if checkbox.isChecked():
+                roles |= role
         for view in (self.territory, self.tug_of_war):
             view.visible = self.player_filter.visible()
+            view.roles = roles
 
     def update_filters(self) -> None:
         self.set_filters()

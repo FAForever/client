@@ -106,6 +106,7 @@ pub const Point = struct {
     y: f32,
     cmd_type: u8,
     source: u8,
+    roles: u8 = 0,
 };
 
 pub const GameResult = struct {

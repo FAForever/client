@@ -34,6 +34,7 @@ from src.replays.replaydetails.playerfilter import color_icon
 from src.replays.replaydetails.playerfilter import player_color
 from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.replayreader import ReplayParser
+from src.replays.replaydetails.types import OrderPoint
 from src.replays.replaydetails.types import _ConvertedCommands
 
 BUILD = EUnitCommandType.BuildMobile.value
@@ -93,11 +94,11 @@ def first_orders(
 
 def engineer_orders(
     commands: Sequence[_ConvertedCommands],
-    points: Sequence[tuple[int, float, float, int, int]],
+    points: Sequence[OrderPoint],
     army: int,
 ) -> list[SpotOrder] | None:
     builds = [command for command in commands if command["cmd_type"] == BUILD]
-    positions = [(x, y) for _, x, y, cmd, source in points if cmd == BUILD and source == army]
+    positions = [(x, y) for _, x, y, cmd, source, _ in points if cmd == BUILD and source == army]
     if len(builds) != len(positions):
         return None
 
