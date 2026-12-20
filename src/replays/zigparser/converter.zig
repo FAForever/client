@@ -5,13 +5,24 @@ const decoder = @import("decoder.zig");
 const parser = @import("parser.zig");
 const structs = @import("structs.zig");
 
+fn legacy_codepage(str: []const u8) [*c]const u8 {
+    for (str) |c| {
+        if (c >= 0x80 and c < 0xC0 and c != 0xA8 and c != 0xB8) return "cp1252";
+    }
+    return "cp1251";
+}
+
 pub fn py_simple(comptime T: type, value: T) [*c]py.PyObject {
     switch (T) {
         u8, u16, u32, usize => {
             return py.Py_BuildValue("i", value);
         },
         []const u8 => {
-            return py.Py_BuildValue("s#", value.ptr, value.len);
+            const len: isize = @intCast(value.len);
+            if (std.unicode.utf8ValidateSlice(value)) {
+                return py.PyUnicode_FromStringAndSize(value.ptr, len);
+            }
+            return py.PyUnicode_Decode(value.ptr, len, legacy_codepage(value), "replace");
         },
         f32, f64 => {
             return py.Py_BuildValue("f", value);
@@ -112,21 +123,6 @@ pub fn _convert_lua_table_key(table_key: structs.TableKey) [*c]py.PyObject {
     }
 }
 
-pub fn _convert_lua_table_value(table_value: structs.LuaValue) [*c]py.PyObject {
-    switch (table_value) {
-        .string => |str| {
-            if (std.unicode.utf8ValidateSlice(str)) {
-                return py_simple([]const u8, str);
-            } else {
-                return py_simple([]const u8, "non-utf8 nonsense");
-            }
-        },
-        else => |val| {
-            return convert_lua_value(val);
-        },
-    }
-}
-
 pub fn convert_lua_value(lua_value: structs.LuaValue) [*c]py.PyObject {
     switch (lua_value) {
         .table => |table| {
@@ -135,7 +131,7 @@ pub fn convert_lua_value(lua_value: structs.LuaValue) [*c]py.PyObject {
             var iterator = table.iterator();
             while (iterator.next()) |pair| {
                 const key = _convert_lua_table_key(pair.key_ptr.*);
-                const value = _convert_lua_table_value(pair.value_ptr.*);
+                const value = convert_lua_value(pair.value_ptr.*);
                 _ = py.PyDict_SetItem(dict, key, value);
                 py.Py_DecRef(key);
                 py.Py_DecRef(value);
@@ -166,13 +162,13 @@ pub fn convert_commands(replay_parser: parser.Parser) [*c]py.PyObject {
         const commands_tuple = py.PyTuple_New(tuple_size);
         for (0.., commands.items) |i, item| {
             const dict = py.Py_BuildValue(
-                "{s:i,s:i,s:s,s:i}",
+                "{s:i,s:i,s:N,s:i}",
                 "tick",
                 item.tick,
                 "cmd_type",
                 item.cmd_type,
                 "blueprint",
-                item.blueprint.ptr,
+                py_simple([]const u8, item.blueprint),
                 "count",
                 item.count,
             );
@@ -192,11 +188,11 @@ pub fn convert_chatlines(replay_parser: parser.Parser) [*c]py.PyObject {
     const chatlines: [*c]py.PyObject = py.PyTuple_New(size);
     for (0.., replay_parser.body_data.chatlines.items) |i, item| {
         const line = py.Py_BuildValue(
-            "(isssi)",
+            "(iNNNi)",
             item.tick,
-            item.sender.ptr,
-            item.to.ptr,
-            item.text.ptr,
+            py_simple([]const u8, item.sender),
+            py_simple([]const u8, item.to),
+            py_simple([]const u8, item.text),
             item.army_num,
         );
         _ = py.PyTuple_SetItem(chatlines, @as(isize, @intCast(i)), line);

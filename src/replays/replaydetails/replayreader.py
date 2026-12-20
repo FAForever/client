@@ -155,7 +155,8 @@ class ReplayParser(QObject):
         try:
             return buf.decode("utf-8")
         except UnicodeDecodeError:
-            return buf.decode("cp1251")
+            cyrillic = all(c >= 0xC0 or c in (0xA8, 0xB8) for c in buf if c >= 0x80)
+            return buf.decode("cp1251" if cyrillic else "cp1252", errors="replace")
 
     def read_until_null(self):
         while self.binary.readRawData(1) != b"\0":

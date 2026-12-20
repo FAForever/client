@@ -347,7 +347,7 @@ pub const Parser = struct {
         const army = self.header_data.army_positions.get(@intFromFloat(owner.number)) orelse return;
         var text: []const u8 = "";
         if (lua.table.get(.{ .string = "Name" })) |name| {
-            if (name == .string and std.unicode.utf8ValidateSlice(name.string)) {
+            if (name == .string) {
                 text = name.string;
             }
         }
