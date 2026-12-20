@@ -401,6 +401,32 @@ pub const Parser = struct {
         }
     }
 
+    // chat in observer mode, from observers and from defeated players, is only recorded this way,
+    // other chat also comes as GiveResourcesToPlayer, which older replays only have
+    fn append_observer_chatline(self: *Self, lua: LuaValue) ParseError!void {
+        if (lua != .table) return;
+        const msg = lua.table.get(.{ .string = "Msg" }) orelse return;
+        if (msg != .table) return;
+        const observer = msg.table.get(.{ .string = "Observer" }) orelse return;
+        if (!observer.as_bool()) return;
+        const text = msg.table.get(.{ .string = "text" }) orelse return;
+        if (text != .string) return;
+
+        const source = self.player_source.?;
+        const sender = self.header_data.players.get(source) orelse
+            self.header_data.observers.get(source) orelse return;
+        try self.body_data.chatlines.append(
+            self.allocator,
+            .{
+                .tick = self.body_data.ticks,
+                .sender = sender,
+                .to = "observers",
+                .text = text.string,
+                .army_num = if (self.header_data.armies.contains(source)) source else -1,
+            },
+        );
+    }
+
     fn process_lua_sim_callback(self: *Self, callback_size: u16) ParseError!void {
         const left_before = self.replay_buf.len;
 
@@ -413,6 +439,8 @@ pub const Parser = struct {
 
         if (std.mem.eql(u8, function, "GiveResourcesToPlayer")) {
             try self.append_chatline(lua);
+        } else if (std.mem.eql(u8, function, "SendChatMessage")) {
+            try self.append_observer_chatline(lua);
         } else if (std.mem.eql(u8, function, "ModeratorEvent")) {
             try self.process_moderator_event(lua);
         } else if (std.mem.eql(u8, function, "SpawnPing") or

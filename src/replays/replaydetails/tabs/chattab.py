@@ -77,6 +77,7 @@ class ChatTabUI:
         self.toNotifyCheckBox = QCheckBox("notify")
         self.toEnemiesCheckBox = QCheckBox("enemies")
         self.toPrivateCheckBox = QCheckBox("private")
+        self.toObserversCheckBox = QCheckBox("observers")
 
         for btn in (
             self.toAllCheckBox,
@@ -84,6 +85,7 @@ class ChatTabUI:
             self.toNotifyCheckBox,
             self.toEnemiesCheckBox,
             self.toPrivateCheckBox,
+            self.toObserversCheckBox,
         ):
             search_layout.addWidget(btn)
         search_layout.addStretch()
@@ -130,13 +132,14 @@ class ChatTab(QWidget):
                 self.ui.toNotifyCheckBox,
                 self.ui.toEnemiesCheckBox,
                 self.ui.toPrivateCheckBox,
+                self.ui.toObserversCheckBox,
             ),
         ):
             self.message_filters.addButton(chbx, index)
 
         self.visible_recipients = Settings.get_list(
             "replaycard.chat/visible_recipients",
-            default=[True] * 5,
+            default=[True] * 6,
             type=bool,
         )
         for index, btn in enumerate(self.message_filters.buttons()):
@@ -165,7 +168,7 @@ class ChatTab(QWidget):
             self.ui.chatTable.setRowHidden(row, hide)
 
     def _filter_id(self, recipient: str) -> int:
-        if recipient in ("all", "allies", "notify", "enemies"):
+        if recipient in ("all", "allies", "notify", "enemies", "observers"):
             return self.message_filters.id(self._buttons_by_text[recipient])
         return self.message_filters.id(self.ui.toPrivateCheckBox)
 

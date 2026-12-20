@@ -313,6 +313,7 @@ class ReplayParser(QObject):
 
                     self.process_moderator_event(function, lua)
                     self.append_chatline(function, lua)
+                    self.append_observer_chatline(function, lua, player)
                     self.append_ping(function, lua)
 
                     callback_end = device.pos()
@@ -505,6 +506,18 @@ class ReplayParser(QObject):
                 lua["Msg"]["text"],
                 sender,
             ))
+
+    def append_observer_chatline(self, function: str, lua: dict, source: int) -> None:
+        # chat in observer mode, from observers and from defeated players, is only recorded this
+        # way, other chat also comes as GiveResourcesToPlayer, which older replays only have
+        if function != "SendChatMessage" or not isinstance(msg := lua.get("Msg"), dict):
+            return
+        if not msg.get("Observer") or not isinstance(text := msg.get("text"), str):
+            return
+        if (sender := self.players.get(source) or self.observers.get(source)) is None:
+            return
+        army = source if source in self.army else -1
+        self.chatLine.append((self.ticks, sender, "observers", text, army))
 
     def to_readable_date(self, timestamp: float) -> str:
         return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S")
