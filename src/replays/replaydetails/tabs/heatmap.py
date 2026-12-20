@@ -33,6 +33,7 @@ from src.qt.utils import block_signals
 from src.replays.replaydetails.helpers import ping_description
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.rangeslider import RangeSlider
+from src.replays.replaydetails.replayformat import UnitRole
 from src.replays.replaydetails.replayformat import cmdTypeToString
 from src.replays.replaydetails.replayreader import ReplayParser
 from src.replays.replaydetails.types import OrderPoint
@@ -43,6 +44,14 @@ if getattr(sys, "frozen", False):
 else:
     lazy from scipy.ndimage import gaussian_filter
 
+
+ROLE_CHOICES = {
+    "Army": UnitRole.ARMY,
+    "Engineers": UnitRole.ENGINEER,
+    "Factories and structures": UnitRole.FACTORY | UnitRole.STRUCTURE,
+    "Factory rally points": UnitRole.RALLY,
+}
+ALL_ROLES = ~UnitRole(0)
 
 PING_SYMBOLS = {
     "Attack": "crosshair",
@@ -198,8 +207,25 @@ class Heatmap(QWidget):
         reclaim_layout.addWidget(self.reclaim_status)
         reclaim_layout.addStretch()
 
+        self.units_tab = QWidget()
+        self.units_tab.setObjectName("overview_widget")
+        units_layout = QVBoxLayout(self.units_tab)
+        units_layout.addWidget(QLabel("Show orders given to:"))
+        self.visible_roles = UnitRole(
+            Settings.get("replaycard.heatmap/visible_roles", default=int(ALL_ROLES), type=int),
+        )
+        self.role_checkboxes: dict[UnitRole, QCheckBox] = {}
+        for label, role in ROLE_CHOICES.items():
+            checkbox = QCheckBox(label)
+            checkbox.setChecked(bool(role & self.visible_roles))
+            checkbox.checkStateChanged.connect(self.on_roles_changed)
+            self.role_checkboxes[role] = checkbox
+            units_layout.addWidget(checkbox)
+        units_layout.addStretch()
+
         self.filter_tab_widget.addTab(self.players_scroll_area, "Players")
         self.filter_tab_widget.addTab(self.commands_scroll_area, "Commands")
+        self.filter_tab_widget.addTab(self.units_tab, "Units")
         self.filter_tab_widget.addTab(self.pings_tab, "Pings")
         self.filter_tab_widget.addTab(self.reclaim_tab, "Reclaim")
 
@@ -390,6 +416,13 @@ class Heatmap(QWidget):
                 b.setChecked(False)
         self.generate_new_heatmap()
 
+    def on_roles_changed(self) -> None:
+        self.visible_roles = UnitRole(0)
+        for role, checkbox in self.role_checkboxes.items():
+            if checkbox.isChecked():
+                self.visible_roles |= role
+        self.generate_new_heatmap()
+
     def on_select_all_players(self, state: Qt.CheckState) -> None:
         show = state == Qt.CheckState.Checked
         for box in self.players_checkboxes.values():
@@ -403,6 +436,7 @@ class Heatmap(QWidget):
             group.setValue("foreground", self.foreground_control.isChecked())
             group.setValue("foreground_opacity", self.opacity_slider.value())
             group.setValue("visible_commands", self.visible_commands)
+            group.setValue("visible_roles", int(self.visible_roles))
             group.setValue(
                 "hidden_pings",
                 [kind for kind, box in self.ping_checkboxes.items() if not box.isChecked()],
@@ -507,7 +541,7 @@ class Heatmap(QWidget):
             pts: list[OrderPoint],
             max_x: float,
             max_y: float,
-    ) -> list[tuple[int, int, int, int, int]]:
+    ) -> list[tuple[int, int, int, int, int, int]]:
         pts.sort(key=lambda elem: elem[0])
 
         w = self.heatmap_properties.width - 1
@@ -522,8 +556,9 @@ class Heatmap(QWidget):
                 min(max(0, round((1 - (y / max_y)) * h)), h),
                 cmd_type,
                 source,
+                roles,
             )
-            for tick, x, y, cmd_type, source, _ in pts
+            for tick, x, y, cmd_type, source, roles in pts
         ]
 
     def create_heatmap(self, ticks: int) -> None:
@@ -603,12 +638,14 @@ class Heatmap(QWidget):
         return pixels
 
     def filter_points(self, fromTick: int, toTick: int) -> Counter[tuple[int, int]]:
+        all_roles = self.visible_roles == ALL_ROLES
         return Counter(
             (x, y)
-            for (tick, x, y, cmd_type, source) in self.pts_norm
+            for (tick, x, y, cmd_type, source, roles) in self.pts_norm
             if (
                 self.visible_commands[cmd_type]
                 and self.visible_players[source]
                 and fromTick < tick < toTick
+                and (all_roles or roles & self.visible_roles)
             )
         )
