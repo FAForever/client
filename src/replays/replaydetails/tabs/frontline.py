@@ -8,10 +8,13 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QCheckBox
+from PyQt6.QtWidgets import QDoubleSpinBox
+from PyQt6.QtWidgets import QFormLayout
 from PyQt6.QtWidgets import QGraphicsPixmapItem
 from PyQt6.QtWidgets import QHBoxLayout
 from PyQt6.QtWidgets import QLabel
 from PyQt6.QtWidgets import QPushButton
+from PyQt6.QtWidgets import QSizePolicy
 from PyQt6.QtWidgets import QSlider
 from PyQt6.QtWidgets import QSpinBox
 from PyQt6.QtWidgets import QStackedWidget
@@ -21,6 +24,7 @@ from PyQt6.QtWidgets import QWidget
 lazy import numpy as np
 lazy import pyqtgraph as pg
 
+from src.config import Settings
 from src.fa.maps import folderForMap
 from src.fa.maps_.preview import create_large_preview
 from src.qt.graphics.plotstyle import PlotColors
@@ -49,7 +53,7 @@ MOVEMENT = frozenset(
     )
 )
 GRID = 128
-SMOOTHING = 2.5
+SETTINGS = "replaycard.frontline"
 PLAYBACK_STEP = 10
 PLAYBACK_INTERVAL = 120
 TUG_STEP = 300
@@ -101,6 +105,7 @@ def tug_of_war(
     ticks: int,
     window: int,
     roles: int,
+    reach: float,
 ) -> tuple[list[float], list[float], list[float]] | None:
     if len(teams) != 2 or (bases := base_positions(points, teams)) is None:
         return None
@@ -117,8 +122,8 @@ def tug_of_war(
 
     times = list(range(0, ticks + 1, TUG_STEP))
     fronts: tuple[list[float], list[float]] = ([], [])
-    # the forward quarter of each team's orders, i.e. towards the other base
-    for team, quantile in ((0, 0.75), (1, 0.25)):
+    # a front has the share `reach` of its team's orders behind it, away from the other base
+    for team, quantile in ((0, reach), (1, 1 - reach)):
         for time in times:
             recent = sorted(t for tick, t in progress[team] if time - window < tick <= time)
             if len(recent) < MIN_ORDERS:
@@ -148,6 +153,8 @@ class TerritoryMap(QWidget):
         self.viewbox.addItem(self.background)
         self.territory = pg.ImageItem()
         self.viewbox.addItem(self.territory)
+        self.front_line = pg.ImageItem()
+        self.viewbox.addItem(self.front_line)
         self.orders = pg.ScatterPlotItem(size=4, pen=None)
         self.viewbox.addItem(self.orders)
         layout.addWidget(self.view, 1)
@@ -184,6 +191,8 @@ class TerritoryMap(QWidget):
         self.timer.timeout.connect(self.step)
         self.visible: set[int] = set()
         self.roles = DEFAULT_ROLES
+        self.smoothing = 2.5
+        self.min_activity = 0.1
 
     def set_replay(self, replay: ReplayParser, teams: list[list[int]]) -> None:
         self.play.setChecked(False)
@@ -244,19 +253,25 @@ class TerritoryMap(QWidget):
                 else cmd_type in MOVEMENT and roles & self.roles
             )
         ]
-        self.territory.setImage(self.territory_image(selected), autoLevels=False)
-        self.territory.setRect(QRectF(0, 0, *self.map_size))
+        territory, front_line = self.territory_images(selected)
+        for item, image in ((self.territory, territory), (self.front_line, front_line)):
+            item.setImage(image, autoLevels=False)
+            item.setRect(QRectF(0, 0, *self.map_size))
         shown = selected if self.show_orders.isChecked() else []
         self.orders.setData(
             pos=[(x, y) for x, y, _ in shown],
             brush=[pg.mkBrush(self.colors[team]) for _, _, team in shown],
         )
 
-    def territory_image(self, selected: list[tuple[float, float, int]]) -> np.ndarray:
+    def territory_images(
+        self,
+        selected: list[tuple[float, float, int]],
+    ) -> tuple[np.ndarray, np.ndarray]:
         width, height = self.map_size
         image = np.zeros((GRID, GRID, 4), dtype=np.ubyte)
+        front_line = np.zeros((GRID, GRID, 4), dtype=np.ubyte)
         if not selected or not self.colors:
-            return image
+            return image, front_line
 
         densities = np.zeros((len(self.colors), GRID, GRID))
         for team in range(len(self.colors)):
@@ -264,24 +279,24 @@ class TerritoryMap(QWidget):
             ys = [y for _, y, owner in selected if owner == team]
             if xs:
                 counts, _, _ = np.histogram2d(xs, ys, bins=GRID, range=[[0, width], [0, height]])
-                densities[team] = gaussian_filter(counts, SMOOTHING)
+                densities[team] = gaussian_filter(counts, self.smoothing)
 
         total = densities.sum(axis=0)
         scale = np.percentile(total[total > 0], 90)
         # lone orders, such as a scout's, don't claim an area
-        claimed = total >= 0.1 * scale
+        claimed = total >= self.min_activity * scale
         leader = densities.argmax(axis=0)
 
         palette = np.array([[color.red(), color.green(), color.blue()] for color in self.colors])
         image[..., :3] = palette[leader]
-        image[..., 3] = np.where(claimed, np.clip(total / scale, 0.35, 1) * 150, 0)
+        image[..., 3] = np.where(claimed, np.clip(total / scale, 0.35, 1) * 255, 0)
 
         # the front line is where neighbouring claimed areas are led by different teams
         border = np.zeros((GRID, GRID), dtype=bool)
         border[1:] |= (leader[1:] != leader[:-1]) & claimed[1:] & claimed[:-1]
         border[:, 1:] |= (leader[:, 1:] != leader[:, :-1]) & claimed[:, 1:] & claimed[:, :-1]
-        image[border] = (255, 255, 255, 230)
-        return image
+        front_line[border] = (255, 255, 255, 230)
+        return image, front_line
 
 
 class TugOfWar(QWidget):
@@ -324,6 +339,7 @@ class TugOfWar(QWidget):
         self.teams: list[list[int]] = []
         self.visible: set[int] = set()
         self.roles = DEFAULT_ROLES
+        self.reach = 0.75
 
     def set_replay(self, replay: ReplayParser, teams: list[list[int]]) -> None:
         self.replay = replay
@@ -335,7 +351,7 @@ class TugOfWar(QWidget):
         teams = [[army for army in team if army in self.visible] for team in self.teams]
         points = [point for point in self.replay.pts if point[4] in self.visible]
         window = self.window.value() * 600
-        result = tug_of_war(points, teams, self.replay.ticks, window, self.roles)
+        result = tug_of_war(points, teams, self.replay.ticks, window, self.roles, self.reach)
         if result is None:
             self.stack.setCurrentWidget(self.message)
             return
@@ -356,6 +372,34 @@ class TugOfWar(QWidget):
         self.plot.getPlotItem().setXRange(0, minutes[-1], padding=0)
         self.plot.getPlotItem().setYRange(-0.1, 1.1, padding=0)
         apply_colors(self.plot)
+
+
+def explain(form: QFormLayout, control: QWidget, text: str) -> None:
+    tooltip = f"<p>{text}</p>"
+    control.setToolTip(tooltip)
+    if (label := form.labelForField(control)) is not None:
+        label.setToolTip(tooltip)
+
+
+def percent_slider() -> QSlider:
+    slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setRange(0, 100)
+    return slider
+
+
+def saved[T: QCheckBox | QSlider | QSpinBox | QDoubleSpinBox](
+    control: T,
+    key: str,
+    default: bool | int | float,
+) -> T:
+    name = f"{SETTINGS}/{key}"
+    if isinstance(control, QCheckBox):
+        control.setChecked(Settings.get(name, default, type=bool))
+        control.toggled.connect(lambda value: Settings.set(name, value))
+    else:
+        control.setValue(Settings.get(name, default, type=type(default)))
+        control.valueChanged.connect(lambda value: Settings.set(name, value))
+    return control
 
 
 class FrontLineTab(QWidget):
@@ -390,9 +434,16 @@ class FrontLineTab(QWidget):
             self.role_checkboxes[role] = checkbox
         roles_layout.addStretch()
         self.player_filter.addTab(roles, "Orders")
+        view = self.view_settings()
+        view.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.apply_view_settings()
+
+        side = QVBoxLayout()
+        side.addWidget(self.player_filter, 1)
+        side.addWidget(view)
         content = QHBoxLayout()
         content.addWidget(self.views, 1)
-        content.addWidget(self.player_filter)
+        content.addLayout(side)
         layout.addLayout(content)
 
     def initialize(self, replay: ReplayParser) -> None:
@@ -408,6 +459,76 @@ class FrontLineTab(QWidget):
 
     def set_map_background(self, replay: ReplayParser) -> None:
         self.territory.set_map_background(replay)
+
+    def view_settings(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("overview_widget")
+        form = QFormLayout(page)
+
+        form.addRow(QLabel("<b>Territory</b>"))
+        self.map_layer = saved(QCheckBox("Map layer"), "map_layer", True)
+        form.addRow(self.map_layer)
+        self.map_opacity = saved(percent_slider(), "map_opacity", 60)
+        form.addRow("Map opacity", self.map_opacity)
+        self.territory_opacity = saved(percent_slider(), "territory_opacity", 60)
+        form.addRow("Territory opacity", self.territory_opacity)
+        self.smoothing = QDoubleSpinBox()
+        self.smoothing.setRange(0.5, 10)
+        self.smoothing.setSingleStep(0.5)
+        form.addRow("Smoothing", saved(self.smoothing, "smoothing", 2.5))
+        explain(
+            form, self.smoothing,
+            "Each order is spread over the area around it, measured in 1/128 of the map. "
+            "With higher values nearby orders are blended into larger, smoother areas, "
+            "with lower values the areas stay small and detailed.",
+        )
+        self.min_activity = QSpinBox()
+        self.min_activity.setRange(1, 50)
+        self.min_activity.setSuffix(" %")
+        form.addRow("Minimum activity", saved(self.min_activity, "min_activity", 10))
+        explain(
+            form, self.min_activity,
+            "An area is claimed by a team only when its activity reaches this share of the "
+            "busiest areas. With higher values areas with just a few orders, such as scouting, "
+            "are left out, with lower values more of the map is coloured.",
+        )
+        self.borders = saved(QCheckBox("Front line"), "borders", True)
+        form.addRow(self.borders)
+
+        form.addRow(QLabel("<b>Tug of war</b>"))
+        self.reach = QSpinBox()
+        self.reach.setRange(50, 95)
+        self.reach.setSuffix(" %")
+        form.addRow("Reach", saved(self.reach, "reach", 75))
+        explain(
+            form, self.reach,
+            "A team's front is placed where this share of its orders lies behind it, towards its "
+            "own base. With higher values the front follows the team's furthest orders, with "
+            "50 % it follows the median, which is the least moved by single scouting orders.",
+        )
+
+        for checkbox in (self.map_layer, self.borders):
+            checkbox.toggled.connect(self.apply_view_settings)
+        for control in (
+            self.map_opacity, self.territory_opacity, self.smoothing,
+            self.min_activity, self.reach,
+        ):
+            control.valueChanged.connect(self.apply_view_settings)
+        for control in (self.smoothing, self.min_activity):
+            control.valueChanged.connect(self.territory.redraw)
+        self.reach.valueChanged.connect(self.tug_of_war.redraw)
+        return page
+
+    def apply_view_settings(self) -> None:
+        territory = self.territory
+        territory.background.setVisible(self.map_layer.isChecked())
+        self.map_opacity.setEnabled(self.map_layer.isChecked())
+        territory.background.setOpacity(self.map_opacity.value() / 100)
+        territory.territory.setOpacity(self.territory_opacity.value() / 100)
+        territory.smoothing = self.smoothing.value()
+        territory.min_activity = self.min_activity.value() / 100
+        territory.front_line.setVisible(self.borders.isChecked())
+        self.tug_of_war.reach = self.reach.value() / 100
 
     def set_filters(self) -> None:
         roles = UnitRole(0)

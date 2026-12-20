@@ -95,6 +95,7 @@ class PlayerFilterPanel(QTabWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setWidget(self.filter)
         self.addTab(self.scroll, "Players")
+        self.setUsesScrollButtons(False)
 
     def set_players(self, replay: ReplayParser, teams: list[list[int]]) -> None:
         self.filter.set_players(replay, teams)
