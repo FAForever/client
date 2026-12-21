@@ -46,8 +46,10 @@ from src.replays.replaydetails.pixmaps import action_pixmaps
 from src.replays.replaydetails.pixmaps import color_square
 from src.replays.replaydetails.pixmaps import enhancement_pixmap
 from src.replays.replaydetails.pixmaps import units_pixmaps
+from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.replayreader import ReplayParser
 from src.replays.replaydetails.types import GameResult
+from src.replays.replaydetails.types import OrderPoint
 from src.replays.replaydetails.types import PauseRequest
 from src.replays.replaydetails.types import Ping
 from src.replays.replaydetails.types import ResourceGift
@@ -68,6 +70,7 @@ class EventType(enum.Enum):
     UNITS_GIVEN = enum.auto()
     PAUSE = enum.auto()
     LEFT_GAME = enum.auto()
+    LAUNCH = enum.auto()
 
 
 PING_ICONS = {
@@ -77,6 +80,10 @@ PING_ICONS = {
     "nuke": "nuke_pix",
 }
 LEAVING_AT_END = 100
+LAUNCHES = {
+    EUnitCommandType.Nuke.value: ("launch_nuke_pix", "Ordered a nuke launch"),
+    EUnitCommandType.Tactical.value: ("launch_tactical_pix", "Ordered a tactical missile launch"),
+}
 SILO_BUILDS = {
     "nuke": ("silo_build_nuke_pix", "Nuke queued"),
     "tactical": ("silo_build_tactical_pix", "Tactical missile queued"),
@@ -116,6 +123,7 @@ class EventModelItem(QtListModelItem):
             case (
                 EventType.PING | EventType.SILO_BUILD | EventType.RESOURCES_GIVEN
                 | EventType.UNITS_GIVEN | EventType.PAUSE | EventType.LEFT_GAME
+                | EventType.LAUNCH
             ):
                 return action_pixmaps()[self.replay_event.picture_name]
             case _:
@@ -280,6 +288,7 @@ class EventsTabUI:
         self.unitsGivenCheckBox = QCheckBox("Units Given")
         self.pauseCheckBox = QCheckBox("Pauses")
         self.leftGameCheckBox = QCheckBox("Left While Playing")
+        self.launchCheckBox = QCheckBox("Nuke / Missile Launch Orders")
         self.event_checkboxes = (
             self.selectAllUpgradesCheckBox,
             self.acuUpgradesCheckBox,
@@ -293,6 +302,7 @@ class EventsTabUI:
             self.unitsGivenCheckBox,
             self.pauseCheckBox,
             self.leftGameCheckBox,
+            self.launchCheckBox,
         )
 
         for btn in self.event_checkboxes:
@@ -357,6 +367,7 @@ class EventsTab(QWidget):
         self.unit_gifts: Sequence[UnitGift] = ()
         self.pauses: Sequence[PauseRequest] = ()
         self.left_ticks: dict[int, int] = {}
+        self.order_points: Sequence[OrderPoint] = ()
         self.end_tick = 0
 
         render_teams = Settings.get("replaycard.events/render_teams", default=False, type=bool)
@@ -434,6 +445,7 @@ class EventsTab(QWidget):
         self.unit_gifts = parser.unit_gifts
         self.pauses = parser.pauses
         self.left_ticks = parser.lasttick
+        self.order_points = parser.pts
         self.end_tick = parser.ticks
         self.teams = parser.teams
 
@@ -567,6 +579,13 @@ class EventsTab(QWidget):
                     continue
             yield self._army_event(notice, tick, army, "Left the game while still playing")
 
+    def _launch_events(self) -> Generator[ReplayEvent]:
+        for tick, _, _, cmd_type, source, _ in self.order_points:
+            if (launch := LAUNCHES.get(cmd_type)) is not None and source in self.armies:
+                picture_name, description = launch
+                notice = EventNotice(EventType.LAUNCH, picture_name)
+                yield self._army_event(notice, tick, source, description)
+
     def add_events(self) -> None:
         events = [
             *self._chat_events(),
@@ -577,6 +596,7 @@ class EventsTab(QWidget):
             *self._unit_gift_events(),
             *self._pause_events(),
             *self._left_game_events(),
+            *self._launch_events(),
         ]
         for event in sorted(events, key=attrgetter("tick")):
             self.events_model.add_replay_event(event)

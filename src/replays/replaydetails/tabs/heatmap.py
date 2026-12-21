@@ -33,6 +33,7 @@ from src.qt.utils import block_signals
 from src.replays.replaydetails.helpers import ping_description
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.rangeslider import RangeSlider
+from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.replayformat import UnitRole
 from src.replays.replaydetails.replayformat import cmdTypeToString
 from src.replays.replaydetails.replayreader import ReplayParser
@@ -59,6 +60,10 @@ PING_SYMBOLS = {
     "Move": "o",
     "Marker": "d",
     "nuke": "star",
+}
+LAUNCH_TARGETS = {
+    EUnitCommandType.Nuke.value: ("Nuke launch", "p"),
+    EUnitCommandType.Tactical.value: ("Tactical missile launch", "x"),
 }
 
 
@@ -187,6 +192,14 @@ class Heatmap(QWidget):
         self.ping_checkboxes: dict[str, QCheckBox] = {}
         for kind in PING_SYMBOLS:
             checkbox = QCheckBox(kind.capitalize())
+            checkbox.setChecked(kind not in hidden_pings)
+            checkbox.checkStateChanged.connect(self.update_pings)
+            self.ping_checkboxes[kind] = checkbox
+            pings_layout.addWidget(checkbox)
+        pings_layout.addSpacing(6)
+        pings_layout.addWidget(QLabel("Launch targets:"))
+        for kind, _ in LAUNCH_TARGETS.values():
+            checkbox = QCheckBox(kind)
             checkbox.setChecked(kind not in hidden_pings)
             checkbox.checkStateChanged.connect(self.update_pings)
             self.ping_checkboxes[kind] = checkbox
@@ -519,6 +532,21 @@ class Heatmap(QWidget):
                 "data": f"{time} {army['PlayerName']}: {ping_description(ping)}",
             }
             self.pings.append((ping["tick"], ping["kind"], ping["army"], spot))
+        for tick, x, y, cmd_type, source, _ in replay.pts:
+            if (target := LAUNCH_TARGETS.get(cmd_type)) is None or source not in replay.army:
+                continue
+            kind, symbol = target
+            kinds[kind] += 1
+            army = replay.army[source]
+            spot = {
+                "pos": (x / map_size.width() * w, (1 - y / map_size.height()) * h),
+                "symbol": symbol,
+                "size": 18,
+                "brush": pg.mkBrush(army_color(army)),
+                "pen": pg.mkPen("w"),
+                "data": f"{seconds_to_human(tick // 10)} {army['PlayerName']}: {kind} ordered",
+            }
+            self.pings.append((tick, kind, source, spot))
         for kind, checkbox in self.ping_checkboxes.items():
             checkbox.setText(f"{kind.capitalize()} ({kinds[kind]})")
 
