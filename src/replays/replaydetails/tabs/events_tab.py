@@ -48,6 +48,7 @@ from src.replays.replaydetails.pixmaps import enhancement_pixmap
 from src.replays.replaydetails.pixmaps import units_pixmaps
 from src.replays.replaydetails.replayreader import ReplayParser
 from src.replays.replaydetails.types import GameResult
+from src.replays.replaydetails.types import PauseRequest
 from src.replays.replaydetails.types import Ping
 from src.replays.replaydetails.types import ResourceGift
 from src.replays.replaydetails.types import SiloBuild
@@ -65,6 +66,7 @@ class EventType(enum.Enum):
     SILO_BUILD = enum.auto()
     RESOURCES_GIVEN = enum.auto()
     UNITS_GIVEN = enum.auto()
+    PAUSE = enum.auto()
 
 
 PING_ICONS = {
@@ -111,7 +113,7 @@ class EventModelItem(QtListModelItem):
                 return enhancement_pixmap(self.replay_event.faction, self.replay_event.picture_name)
             case (
                 EventType.PING | EventType.SILO_BUILD | EventType.RESOURCES_GIVEN
-                | EventType.UNITS_GIVEN
+                | EventType.UNITS_GIVEN | EventType.PAUSE
             ):
                 return action_pixmaps()[self.replay_event.picture_name]
             case _:
@@ -274,6 +276,7 @@ class EventsTabUI:
         self.siloBuildCheckBox = QCheckBox("Nuke / Missile Queued")
         self.resourcesGivenCheckBox = QCheckBox("Resources Given")
         self.unitsGivenCheckBox = QCheckBox("Units Given")
+        self.pauseCheckBox = QCheckBox("Pauses")
         self.event_checkboxes = (
             self.selectAllUpgradesCheckBox,
             self.acuUpgradesCheckBox,
@@ -285,6 +288,7 @@ class EventsTabUI:
             self.siloBuildCheckBox,
             self.resourcesGivenCheckBox,
             self.unitsGivenCheckBox,
+            self.pauseCheckBox,
         )
 
         for btn in self.event_checkboxes:
@@ -347,6 +351,7 @@ class EventsTab(QWidget):
         self.silo_builds: Sequence[SiloBuild] = ()
         self.resource_gifts: Sequence[ResourceGift] = ()
         self.unit_gifts: Sequence[UnitGift] = ()
+        self.pauses: Sequence[PauseRequest] = ()
 
         render_teams = Settings.get("replaycard.events/render_teams", default=False, type=bool)
         self.ui.showTeamsCheckBox.setChecked(render_teams)
@@ -421,6 +426,7 @@ class EventsTab(QWidget):
         self.silo_builds = parser.silo_builds
         self.resource_gifts = parser.resource_gifts
         self.unit_gifts = parser.unit_gifts
+        self.pauses = parser.pauses
         self.teams = parser.teams
 
         self.clear()
@@ -518,6 +524,26 @@ class EventsTab(QWidget):
             description = f"Gave {units} to {self.armies[gift['to']]['PlayerName']}"
             yield self._army_event(notice, gift["tick"], gift["army"], description)
 
+    def _pause_events(self) -> Generator[ReplayEvent]:
+        # the game doesn't advance while paused, so how long a pause took isn't recorded,
+        # and every client resumes the game as it starts
+        notice = EventNotice(EventType.PAUSE, "pause_pix")
+        paused: PauseRequest | None = None
+        for request in self.pauses:
+            if request["pause"] and paused is None:
+                paused = request
+            elif not request["pause"] and paused is not None:
+                if paused["source"] in self.armies:
+                    resumer = request["source"]
+                    description = "Paused the game"
+                    if resumer != paused["source"] and resumer in self.armies:
+                        description += f", {self.armies[resumer]['PlayerName']} resumed it"
+                    yield self._army_event(notice, paused["tick"], paused["source"], description)
+                paused = None
+        if paused is not None and paused["source"] in self.armies:
+            description = "Paused the game, which wasn't resumed before the replay ended"
+            yield self._army_event(notice, paused["tick"], paused["source"], description)
+
     def add_events(self) -> None:
         events = [
             *self._chat_events(),
@@ -526,6 +552,7 @@ class EventsTab(QWidget):
             *self._silo_build_events(),
             *self._resource_gift_events(),
             *self._unit_gift_events(),
+            *self._pause_events(),
         ]
         for event in sorted(events, key=attrgetter("tick")):
             self.events_model.add_replay_event(event)

@@ -146,6 +146,13 @@ pub const UnitGift = struct {
     units: u32,
 };
 
+pub const PauseRequest = struct {
+    tick: u32,
+    source: u8,
+    // false for a request to resume the game
+    pause: bool,
+};
+
 pub const SiloBuild = struct {
     tick: u32,
     army: u8,

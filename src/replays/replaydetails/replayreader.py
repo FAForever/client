@@ -59,6 +59,7 @@ from src.replays.replaydetails.tabs.gamestats_types import GameStats
 from src.replays.replaydetails.types import GameResult
 from src.replays.replaydetails.types import OrderPoint
 from src.replays.replaydetails.types import ParsedReplay
+from src.replays.replaydetails.types import PauseRequest
 from src.replays.replaydetails.types import Ping
 from src.replays.replaydetails.types import Reclaim
 from src.replays.replaydetails.types import ResourceGift
@@ -145,6 +146,7 @@ class ReplayParser(QObject):
         self.reclaims: list[Reclaim] = []
         self.resource_gifts: list[ResourceGift] = []
         self.unit_gifts: list[UnitGift] = []
+        self.pauses: list[PauseRequest] = []
 
     def set_file(self, file: str) -> None:
         self.filename = file
@@ -281,6 +283,14 @@ class ReplayParser(QObject):
 
                 case ECmdStreamOp.CMDST_CommandSourceTerminated:
                     self.lasttick[player] = self.ticks
+
+                case ECmdStreamOp.CMDST_RequestPause | ECmdStreamOp.CMDST_Resume:
+                    self.pauses.append({
+                        "tick": self.ticks,
+                        "source": player,
+                        "pause": message_op == ECmdStreamOp.CMDST_RequestPause,
+                    })
+                    self.binary.skipRawData(message_len - 3)
 
                 case ECmdStreamOp.CMDST_VerifyChecksum:
                     digest = self.binary.readRawData(16)
@@ -788,6 +798,7 @@ class ReplayParser(QObject):
         self.reclaims = parsed["body"]["reclaims"]
         self.resource_gifts = parsed["body"]["resource_gifts"]
         self.unit_gifts = parsed["body"]["unit_gifts"]
+        self.pauses = parsed["body"]["pauses"]
 
         return True
 

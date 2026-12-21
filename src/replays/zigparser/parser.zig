@@ -12,13 +12,14 @@ const GameStats = structs.GameStats;
 const Luatable = structs.LuaTable;
 const LuaValue = structs.LuaValue;
 const ParseError = structs.ParseError;
+const PauseRequest = structs.PauseRequest;
 const Ping = structs.Ping;
 const PlayerGameStats = structs.PlayerGameStats;
 const Point = structs.Point;
 const Reclaim = structs.Reclaim;
 const ResourceGift = structs.ResourceGift;
-const UnitGift = structs.UnitGift;
 const SiloBuild = structs.SiloBuild;
+const UnitGift = structs.UnitGift;
 
 const LUA_TYPE = @import("replayformat.zig").LUA_TYPE;
 const STITARGET = @import("replayformat.zig").STITARGET;
@@ -96,6 +97,7 @@ pub const BodyData = struct {
     reclaims: std.ArrayList(Reclaim),
     resource_gifts: std.ArrayList(ResourceGift),
     unit_gifts: std.ArrayList(UnitGift),
+    pauses: std.ArrayList(PauseRequest),
 
     pub fn init(allocator: Allocator) Self {
         return Self{
@@ -111,6 +113,7 @@ pub const BodyData = struct {
             .reclaims = .empty,
             .resource_gifts = .empty,
             .unit_gifts = .empty,
+            .pauses = .empty,
         };
     }
 
@@ -142,6 +145,7 @@ pub const BodyData = struct {
         self.reclaims.deinit(allocator);
         self.resource_gifts.deinit(allocator);
         self.unit_gifts.deinit(allocator);
+        self.pauses.deinit(allocator);
     }
 };
 
@@ -633,6 +637,14 @@ pub const Parser = struct {
                 },
                 .CMDST_CommandSourceTerminated => {
                     try self.pin_lasttick(self.player_source.?);
+                },
+                .CMDST_RequestPause, .CMDST_Resume => {
+                    try self.body_data.pauses.append(self.allocator, .{
+                        .tick = self.body_data.ticks,
+                        .source = self.player_source.?,
+                        .pause = message_op == .CMDST_RequestPause,
+                    });
+                    self.replay_buf.ignoreMany(message_len - 3);
                 },
                 .CMDST_SetCommandTarget => {
                     const cmd_id = self.replay_buf.read_uint32();

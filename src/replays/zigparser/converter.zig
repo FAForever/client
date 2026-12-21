@@ -27,6 +27,9 @@ pub fn py_simple(comptime T: type, value: T) [*c]py.PyObject {
         f32, f64 => {
             return py.Py_BuildValue("f", value);
         },
+        bool => {
+            return py.PyBool_FromLong(@intFromBool(value));
+        },
         ?f32, ?f64 => {
             if (value) |not_null| {
                 return py.Py_BuildValue("f", not_null);
@@ -276,6 +279,7 @@ pub fn convert_body(replay_parser: parser.Parser) [*c]py.PyObject {
         "reclaims",
         "resource_gifts",
         "unit_gifts",
+        "pauses",
     };
     const dict_values = [_][*c]py.PyObject{
         py_simple(u32, replay_parser.body_data.ticks),
@@ -291,6 +295,7 @@ pub fn convert_body(replay_parser: parser.Parser) [*c]py.PyObject {
         convert_object(replay_parser.body_data.reclaims.items),
         convert_object(replay_parser.body_data.resource_gifts.items),
         convert_object(replay_parser.body_data.unit_gifts.items),
+        convert_object(replay_parser.body_data.pauses.items),
     };
     inline for (dict_keys, dict_values) |key, value| {
         _ = py.PyDict_SetItemString(dict, key, value);

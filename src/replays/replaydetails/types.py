@@ -69,6 +69,13 @@ class UnitGift(TypedDict):
     units: int
 
 
+class PauseRequest(TypedDict):
+    tick: int
+    source: int
+    # False for a request to resume the game
+    pause: bool
+
+
 class ParsedReplayBody(TypedDict):
     ticks: int
     commands: dict[int, tuple[_ConvertedCommands, ...]]
@@ -83,6 +90,7 @@ class ParsedReplayBody(TypedDict):
     reclaims: tuple[Reclaim, ...]
     resource_gifts: tuple[ResourceGift, ...]
     unit_gifts: tuple[UnitGift, ...]
+    pauses: tuple[PauseRequest, ...]
 
 
 class ParsedReplay(TypedDict):
