@@ -38,6 +38,7 @@ ORDER_MARKS = {
     EUnitCommandType.TransportUnloadUnits.value: ("Transport drop", "t"),
     EUnitCommandType.TransportUnloadSpecificUnits.value: ("Transport drop", "t"),
 }
+SYMBOLS = {**PING_SYMBOLS, **dict(ORDER_MARKS.values())}
 DRAWINGS = "Drawings"
 SETTINGS = "replaycard.mapplayback"
 HIDDEN_KINDS = f"{SETTINGS}/hidden_kinds"
@@ -92,6 +93,15 @@ class MarkerMap(PlaybackMap):
         self.viewbox.addItem(self.scatter)
         self.stroke_lines: list[pg.PlotDataItem] = []
 
+        self.show_legend = True
+        self.symbol_legend = pg.LegendItem(
+            offset=(10, 10),
+            brush=pg.mkBrush(0, 0, 0, 170),
+            pen=pg.mkPen(255, 255, 255, 60),
+            labelTextColor="w",
+        )
+        self.symbol_legend.setParentItem(self.viewbox)
+
     def set_replay(self, replay: ReplayParser) -> None:
         self.ticks = replay.ticks
         self.colors = {army: army_color(data) for army, data in replay.army.items()}
@@ -120,11 +130,24 @@ class MarkerMap(PlaybackMap):
         first = min((item.tick for item in [*self.marks, *self.strokes]), default=0)
         self.set_time(replay, first)
         self.on_whole_game(self.whole_game.isChecked())
+        self.update_legend()
 
     def kind_counts(self) -> Counter[str]:
         counts = Counter(mark.kind for mark in self.marks)
         counts[DRAWINGS] = len(self.strokes)
         return counts
+
+    def update_legend(self) -> None:
+        self.symbol_legend.clear()
+        counts = self.kind_counts()
+        for kind, symbol in SYMBOLS.items():
+            if kind in self.kinds and counts[kind]:
+                label = f"{kind.capitalize()} ping" if kind in PING_SYMBOLS else kind
+                sample = pg.ScatterPlotItem(symbol=symbol, size=12, brush="#888", pen="w")
+                self.symbol_legend.addItem(sample, label)
+        if DRAWINGS in self.kinds and counts[DRAWINGS]:
+            self.symbol_legend.addItem(pg.PlotDataItem(pen=pg.mkPen("w", width=2)), DRAWINGS)
+        self.symbol_legend.setVisible(self.show_legend and bool(self.symbol_legend.items))
 
     def on_whole_game(self, whole_game: bool) -> None:
         self.play.setChecked(False)
@@ -244,8 +267,10 @@ class MapPlaybackTab(QWidget):
         self.line_width = QSpinBox()
         self.line_width.setRange(1, 6)
         form.addRow("Line width", saved(self.line_width, f"{SETTINGS}/line_width", 2))
+        self.show_legend = saved(QCheckBox("Legend"), f"{SETTINGS}/legend", True)
+        form.addRow(self.show_legend)
 
-        for checkbox in (self.map_layer, self.fade):
+        for checkbox in (self.map_layer, self.fade, self.show_legend):
             checkbox.toggled.connect(self.apply_view_settings)
         for control in (self.map_opacity, self.marker_size, self.line_width):
             control.valueChanged.connect(self.apply_view_settings)
@@ -258,6 +283,8 @@ class MapPlaybackTab(QWidget):
         self.map.fade = self.fade.isChecked()
         self.map.marker_size = self.marker_size.value()
         self.map.line_width = self.line_width.value()
+        self.map.show_legend = self.show_legend.isChecked()
+        self.map.update_legend()
         self.map.redraw()
 
     def initialize(self, replay: ReplayParser) -> None:
@@ -281,4 +308,5 @@ class MapPlaybackTab(QWidget):
         self.set_filters()
         hidden = [kind for kind, box in self.kind_checkboxes.items() if not box.isChecked()]
         Settings.set(HIDDEN_KINDS, hidden)
+        self.map.update_legend()
         self.map.redraw()
