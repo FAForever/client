@@ -1,11 +1,18 @@
 import os
 from functools import lru_cache
 
+from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QPixmap
 
 from src.replays.replaydetails.utils import ACTION_ICONS
 from src.replays.replaydetails.utils import UNIT_ICONS
 from src.util import COMMON_DIR
+
+
+def color_square(color: str, size: int = 10) -> QPixmap:
+    pixmap = QPixmap(size, size)
+    pixmap.fill(QColor(color))
+    return pixmap
 
 
 @lru_cache

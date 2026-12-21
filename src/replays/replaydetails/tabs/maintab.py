@@ -46,7 +46,7 @@ from src.mapGenerator.mapgenUtils import isGeneratedMap
 from src.qt.widgets.clickablelabel import ClickableLabel
 from src.replays.replaydetails.pixmaps import enhancement_pixmap
 from src.replays.replaydetails.replayreader import ReplayParser
-from src.replays.replaydetails.utils import PLAYER_COLORS
+from src.replays.replaydetails.utils import army_color
 
 
 class ReplayInfoTabUI:
@@ -172,5 +172,5 @@ class ReplayInfoTab(QWidget):
             for army in self.replay.army.values()
         }
         for army in armies.values():
-            army["hexcolor"] = PLAYER_COLORS[int(army["PlayerColor"]) - 1]
+            army["hexcolor"] = army_color(army)
         return create_large_preview(folder_path, armies, scale=scale)

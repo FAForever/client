@@ -37,7 +37,7 @@ from src.replays.replaydetails.replayformat import UnitRole
 from src.replays.replaydetails.replayformat import cmdTypeToString
 from src.replays.replaydetails.replayreader import ReplayParser
 from src.replays.replaydetails.types import OrderPoint
-from src.replays.replaydetails.utils import PLAYER_COLORS
+from src.replays.replaydetails.utils import army_color
 
 if getattr(sys, "frozen", False):
     lazy from scipy_ndimage.ndimage._filters import gaussian_filter
@@ -514,7 +514,7 @@ class Heatmap(QWidget):
             spot = {
                 "pos": (ping["x"] / map_size.width() * w, (1 - ping["y"] / map_size.height()) * h),
                 "symbol": PING_SYMBOLS[ping["kind"]],
-                "brush": pg.mkBrush(PLAYER_COLORS[int(army["PlayerColor"]) - 1]),
+                "brush": pg.mkBrush(army_color(army)),
                 "pen": pg.mkPen("w"),
                 "data": f"{time} {army['PlayerName']}: {ping_description(ping)}",
             }
@@ -606,7 +606,7 @@ class Heatmap(QWidget):
             name = os.path.basename(prop.blueprint).removesuffix(".bp")
             spot = {
                 "pos": (prop.x / map_size.width() * w, (1 - prop.z / map_size.height()) * h),
-                "brush": pg.mkBrush(PLAYER_COLORS[int(army["PlayerColor"]) - 1]),
+                "brush": pg.mkBrush(army_color(army)),
                 "pen": pg.mkPen("k"),
                 "data": f"{seconds_to_human(reclaim['tick'] // 10)} {army['PlayerName']}: {name}",
             }

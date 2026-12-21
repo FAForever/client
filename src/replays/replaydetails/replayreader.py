@@ -65,7 +65,7 @@ from src.replays.replaydetails.types import ResourceGift
 from src.replays.replaydetails.types import SiloBuild
 from src.replays.replaydetails.types import UnitGift
 from src.replays.replaydetails.types import _ConvertedCommands
-from src.replays.replaydetails.utils import PLAYER_COLORS
+from src.replays.replaydetails.utils import army_color
 from src.util import COMMON_DIR
 from src.util import THEME
 
@@ -650,9 +650,7 @@ class ReplayParser(QObject):
             )
             for id in team[1]:
                 yield "<tr>"
-                color_num = int(self.army[id]["PlayerColor"])
-                color = PLAYER_COLORS[color_num - 1]
-                yield f"<td width=40 style='background-color:{color}'></td>"
+                yield f"<td width=40 style='background-color:{army_color(self.army[id])}'></td>"
                 fac_icon = self.get_faction_img_path(self.army[id]['Faction'])
                 yield f"<td align='center'><img height=24 src=\"{fac_icon}\"/></td>"
                 if country := self.army[id].get("Country", ""):

@@ -43,6 +43,7 @@ from src.replays.replaydetails.chatnotifiers import UNIT_NOTIFIERS
 from src.replays.replaydetails.helpers import ping_description
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.pixmaps import action_pixmaps
+from src.replays.replaydetails.pixmaps import color_square
 from src.replays.replaydetails.pixmaps import enhancement_pixmap
 from src.replays.replaydetails.pixmaps import units_pixmaps
 from src.replays.replaydetails.replayreader import ReplayParser
@@ -51,7 +52,7 @@ from src.replays.replaydetails.types import Ping
 from src.replays.replaydetails.types import ResourceGift
 from src.replays.replaydetails.types import SiloBuild
 from src.replays.replaydetails.types import UnitGift
-from src.replays.replaydetails.utils import PLAYER_COLORS
+from src.replays.replaydetails.utils import army_color
 
 
 class EventType(enum.Enum):
@@ -450,7 +451,7 @@ class EventsTab(QWidget):
             cast(str, data["PlayerName"]),
             description,
             Factions(data["Faction"]).name.lower(),
-            PLAYER_COLORS[int(data["PlayerColor"]) - 1],
+            army_color(data),
             cast(float, data["Team"]),
             army,
         )
@@ -551,9 +552,7 @@ class EventsTab(QWidget):
         color_label.setAlignment(Qt.AlignmentFlag.AlignRight)
         color_label.setMaximumSize(10, 10)
 
-        color_pixmap = QPixmap(10, 10)
-        color_pixmap.fill(QColor(PLAYER_COLORS[int(self.armies[army_id]["PlayerColor"]) - 1]))
-        color_label.setPixmap(color_pixmap)
+        color_label.setPixmap(color_square(army_color(self.armies[army_id])))
 
         line.addWidget(checkbox)
         line.addWidget(color_label)

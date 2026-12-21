@@ -1,8 +1,6 @@
 from PyQt6.QtCore import Qt
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QIcon
-from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QAbstractButton
 from PyQt6.QtWidgets import QButtonGroup
 from PyQt6.QtWidgets import QCheckBox
@@ -12,20 +10,15 @@ from PyQt6.QtWidgets import QVBoxLayout
 from PyQt6.QtWidgets import QWidget
 
 from src.qt.utils import block_signals
+from src.replays.replaydetails.pixmaps import color_square
 from src.replays.replaydetails.replayreader import ReplayParser
-from src.replays.replaydetails.utils import PLAYER_COLORS
+from src.replays.replaydetails.utils import army_color
 
 FILTER_MIN_WIDTH = 220
 
 
-def player_color(replay: ReplayParser, army: int) -> str:
-    return PLAYER_COLORS[int(replay.army[army]["PlayerColor"]) - 1]
-
-
 def color_icon(replay: ReplayParser, army: int) -> QIcon:
-    pixmap = QPixmap(10, 10)
-    pixmap.fill(QColor(player_color(replay, army)))
-    return QIcon(pixmap)
+    return QIcon(color_square(army_color(replay.army[army])))
 
 
 class PlayerFilter(QWidget):

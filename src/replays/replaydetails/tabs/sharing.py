@@ -16,8 +16,8 @@ lazy import pyqtgraph as pg
 from src.qt.graphics.plotstyle import apply_colors
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.playerfilter import color_icon
-from src.replays.replaydetails.playerfilter import player_color
 from src.replays.replaydetails.replayreader import ReplayParser
+from src.replays.replaydetails.utils import army_color
 
 KINDS = {
     "energy": ("t1", "▲", "energy"),
@@ -168,7 +168,7 @@ class SharingTab(QWidget):
             spots.append({
                 "pos": (gift.tick / 600, row_of[gift.giver]),
                 "symbol": KINDS[gift.kind][0],
-                "brush": pg.mkBrush(player_color(replay, gift.receiver)),
+                "brush": pg.mkBrush(army_color(replay.army[gift.receiver])),
                 "pen": pg.mkPen("w"),
                 "data": (
                     f"{seconds_to_human(gift.tick // 10)} {giver} to {receiver}: {gift.description}"

@@ -26,8 +26,6 @@ from typing import cast
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtCore import QUrl
-from PyQt6.QtGui import QColor
-from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QCheckBox
 from PyQt6.QtWidgets import QHBoxLayout
 from PyQt6.QtWidgets import QLabel
@@ -39,12 +37,13 @@ from src import util
 from src.replays.replaydetails.chart import ChartWidget
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.pixmaps import action_pixmaps
+from src.replays.replaydetails.pixmaps import color_square
 from src.replays.replaydetails.pixmaps import units_pixmaps
 from src.replays.replaydetails.replayformat import cmdTypeToString
 from src.replays.replaydetails.replayreader import ReplayParser
 from src.replays.replaydetails.types import ChartRollingWindowData
 from src.replays.replaydetails.utils import ACTION_ICONS
-from src.replays.replaydetails.utils import PLAYER_COLORS
+from src.replays.replaydetails.utils import army_color
 
 try:
     from zigfafreplay import chart_rolling_window
@@ -159,7 +158,7 @@ class ChartsTab(QWidget):
             return
 
         colors = {
-            i: PLAYER_COLORS[int(self.replay.army[i]["PlayerColor"]) - 1]
+            i: army_color(self.replay.army[i])
             for i in self.cpmData
         }
         self.ui.cpms.graph(self.cpmData, max_h_val, colors, self.replay.ticks)
@@ -185,9 +184,7 @@ class ChartsTab(QWidget):
             label.setAlignment(Qt.AlignmentFlag.AlignRight)
             label.setMaximumSize(10, 10)
 
-            pixmap = QPixmap(10, 10)
-            pixmap.fill(QColor(PLAYER_COLORS[int(army[id]["PlayerColor"]) - 1]))
-            label.setPixmap(pixmap)
+            label.setPixmap(color_square(army_color(army[id])))
 
             line.addWidget(checkbox)
             line.addWidget(label)

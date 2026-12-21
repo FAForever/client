@@ -31,11 +31,11 @@ from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.pixmaps import units_pixmaps
 from src.replays.replaydetails.playerfilter import PlayerFilterPanel
 from src.replays.replaydetails.playerfilter import color_icon
-from src.replays.replaydetails.playerfilter import player_color
 from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.replayreader import ReplayParser
 from src.replays.replaydetails.types import OrderPoint
 from src.replays.replaydetails.types import _ConvertedCommands
+from src.replays.replaydetails.utils import army_color
 
 BUILD = EUnitCommandType.BuildMobile.value
 FACTORY_BUILD = EUnitCommandType.BuildFactory.value
@@ -403,7 +403,7 @@ class CategoryAreas(QWidget):
             plot.setXRange(0, minutes, padding=0)
             plot.setYRange(0, highest * 1.05, padding=0)
             plot.setTitle(
-                f'<span style="color:{player_color(replay, army)}">■</span> '
+                f'<span style="color:{army_color(replay.army[army])}">■</span> '
                 f"{replay.army[army]['PlayerName']}",
             )
             apply_colors(plot)
@@ -596,7 +596,7 @@ class BuildOrderTab(QWidget):
             ys.append(len(ticks))
             self.mex_plot.plot(
                 xs, ys,
-                pen=pg.mkPen(player_color(replay, army), width=2),
+                pen=pg.mkPen(army_color(replay.army[army]), width=2),
                 name=str(replay.army[army]["PlayerName"]),
             )
         apply_colors(self.mex_plot)

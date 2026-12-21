@@ -1,3 +1,6 @@
+from collections.abc import Mapping
+from typing import Any
+
 PLAYER_COLORS = [
     # this is from faf.nxt/lua/GameColors.lua
     "#e80a0a",  # (01) Cybran red
@@ -20,6 +23,11 @@ PLAYER_COLORS = [
     "#ff88ff",  # (18) pink
     "#ff32ff",  # (19) new fuschia
 ]
+
+
+def army_color(army: Mapping[str, Any]) -> str:
+    return PLAYER_COLORS[int(army["PlayerColor"]) - 1]
+
 
 ACTION_ICONS = (
     "nuke_pix",
