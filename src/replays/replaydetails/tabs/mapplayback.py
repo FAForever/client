@@ -30,9 +30,13 @@ PING_SYMBOLS = {
     "Marker": "d",
     "nuke": "star",
 }
-LAUNCH_TARGETS = {
+LAUNCHES = ("Nuke launch", "Tactical missile launch")
+DROPS = ("Transport drop",)
+ORDER_MARKS = {
     EUnitCommandType.Nuke.value: ("Nuke launch", "p"),
     EUnitCommandType.Tactical.value: ("Tactical missile launch", "x"),
+    EUnitCommandType.TransportUnloadUnits.value: ("Transport drop", "t"),
+    EUnitCommandType.TransportUnloadSpecificUnits.value: ("Transport drop", "t"),
 }
 DRAWINGS = "Drawings"
 SETTINGS = "replaycard.mapplayback"
@@ -102,7 +106,7 @@ class MarkerMap(PlaybackMap):
                     ),
                 )
         for tick, x, y, cmd_type, source, _ in replay.pts:
-            if (target := LAUNCH_TARGETS.get(cmd_type)) is not None and source in replay.army:
+            if (target := ORDER_MARKS.get(cmd_type)) is not None and source in replay.army:
                 kind, symbol = target
                 description = f"{names[source]}: {kind} ordered"
                 self.marks.append(Mark(tick, source, kind, x, y, symbol, description))
@@ -178,9 +182,9 @@ class MapPlaybackTab(QWidget):
         layout = QVBoxLayout(self)
         self.map = MarkerMap()
         self.map.legend.setText(
-            "Pings, launch orders and map drawings are shown as they happened, each for the "
-            "chosen window of time, or all together for the whole game. How long they stayed on "
-            "players' screens isn't recorded.",
+            "Pings, launch and drop orders and map drawings are shown as they happened, each for "
+            "the chosen window of time, or all together for the whole game. How long they stayed "
+            "on players' screens isn't recorded.",
         )
         self.map.legend.setWordWrap(True)
         self.player_filter = PlayerFilterPanel()
@@ -192,9 +196,10 @@ class MapPlaybackTab(QWidget):
         show_layout = QVBoxLayout(show)
         self.kind_checkboxes: dict[str, QCheckBox] = {}
         sections = (
-            ("Pings:", list(PING_SYMBOLS)),
-            ("Launch targets:", [kind for kind, _ in LAUNCH_TARGETS.values()]),
-            ("Map drawings shared with allies:", [DRAWINGS]),
+            ("Pings:", tuple(PING_SYMBOLS)),
+            ("Launch targets:", LAUNCHES),
+            ("Transports:", DROPS),
+            ("Map drawings shared with allies:", (DRAWINGS,)),
         )
         for title, kinds in sections:
             show_layout.addWidget(QLabel(title))
