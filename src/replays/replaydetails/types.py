@@ -72,7 +72,6 @@ class UnitGift(TypedDict):
 class PauseRequest(TypedDict):
     tick: int
     source: int
-    # False for a request to resume the game
     pause: bool
 
 

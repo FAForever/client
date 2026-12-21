@@ -154,7 +154,6 @@ pub const Desync = struct {
 pub const PauseRequest = struct {
     tick: u32,
     source: u8,
-    // false for a request to resume the game
     pause: bool,
 };
 
