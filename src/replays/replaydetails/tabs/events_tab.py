@@ -432,6 +432,7 @@ class EventsTab(QWidget):
         self.clear()
         self.add_events()
         self.add_player_checkboxes()
+        self.update_visibility()
 
     def clear(self) -> None:
         self.events_model.clear_replay_events()
