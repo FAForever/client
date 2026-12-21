@@ -14,6 +14,17 @@ const Luatable = structs.LuaTable;
 const LuaValue = structs.LuaValue;
 const ParseError = structs.ParseError;
 const PauseRequest = structs.PauseRequest;
+const Desync = structs.Desync;
+
+const Checksum = struct {
+    tick: u32,
+    source: u8,
+    digest: [16]u8,
+
+    fn before(_: void, a: Checksum, b: Checksum) bool {
+        return a.tick < b.tick;
+    }
+};
 const Ping = structs.Ping;
 const PlayerGameStats = structs.PlayerGameStats;
 const Point = structs.Point;
@@ -100,6 +111,7 @@ pub const BodyData = struct {
     unit_gifts: std.ArrayList(UnitGift),
     pauses: std.ArrayList(PauseRequest),
     drawings: std.ArrayList(Drawing),
+    desyncs: std.ArrayList(Desync),
 
     pub fn init(allocator: Allocator) Self {
         return Self{
@@ -117,6 +129,7 @@ pub const BodyData = struct {
             .unit_gifts = .empty,
             .pauses = .empty,
             .drawings = .empty,
+            .desyncs = .empty,
         };
     }
 
@@ -153,6 +166,7 @@ pub const BodyData = struct {
             drawing.deinit(allocator);
         }
         self.drawings.deinit(allocator);
+        self.desyncs.deinit(allocator);
     }
 };
 
@@ -160,8 +174,7 @@ pub const Parser = struct {
     const Self = @This();
 
     player_source: ?u8 = null,
-    prev_tick: ?u32 = null,
-    prev_digest: ?[]const u8 = null,
+    checksums: std.ArrayList(Checksum) = .empty,
     prev_command_tick: ?u32 = null,
     prev_command_type: ?u8 = null,
     latest_commands: std.AutoHashMap(u64, usize),
@@ -199,6 +212,7 @@ pub const Parser = struct {
         self.latest_groups.deinit();
         self.unit_roles.deinit();
         self.point_groups.deinit(allocator);
+        self.checksums.deinit(allocator);
     }
 
     pub fn pin_lasttick(self: *Self, player: u8) ParseError!void {
@@ -716,25 +730,67 @@ pub const Parser = struct {
             }
         }
         try self.assign_roles();
+        try self.find_desyncs();
     }
 
     fn process_checksum(self: *Self) ParseError!void {
-        const digest = self.replay_buf.ptr[0..16];
-        const tick_num = utils.cast_int(u32, self.replay_buf.ptr[16..20]);
-
-        if (self.prev_tick != null and
-            self.prev_digest != null and
-            tick_num == self.prev_tick and
-            !std.mem.eql(u8, digest, self.prev_digest.?) and
-            // game stats is sort of an indicator of game end
-            self.body_data.game_stats == null)
-        {
-            return ParseError.Desync;
+        // game stats is sort of an indicator of game end
+        if (self.body_data.game_stats == null) {
+            try self.checksums.append(self.allocator, .{
+                .tick = utils.cast_int(u32, self.replay_buf.ptr[16..20]),
+                .source = self.player_source.?,
+                .digest = self.replay_buf.ptr[0..16].*,
+            });
         }
-
-        self.prev_digest = digest;
-        self.prev_tick = tick_num;
         self.replay_buf.ignoreMany(20);
+    }
+
+    // a check is failed by a source whose digest differs from the most common across sources,
+    // checks with no such digest are skipped
+    fn find_desyncs(self: *Self) ParseError!void {
+        const checksums = self.checksums.items;
+        std.sort.insertion(Checksum, checksums, {}, Checksum.before);
+        var failing_since: [256]?u32 = @splat(null);
+        var start: usize = 0;
+        while (start < checksums.len) {
+            var end = start;
+            while (end < checksums.len and checksums[end].tick == checksums[start].tick) end += 1;
+            const group = checksums[start..end];
+            start = end;
+
+            var majority: *const [16]u8 = &group[0].digest;
+            var majority_count: usize = 0;
+            var tie = false;
+            for (group) |*candidate| {
+                var count: usize = 0;
+                for (group) |other| {
+                    if (std.mem.eql(u8, &candidate.digest, &other.digest)) count += 1;
+                }
+                if (count > majority_count) {
+                    majority = &candidate.digest;
+                    majority_count = count;
+                    tie = false;
+                } else if (count == majority_count and !std.mem.eql(u8, &candidate.digest, majority)) {
+                    tie = true;
+                }
+            }
+            if (tie) continue;
+            for (group) |checksum| {
+                if (std.mem.eql(u8, &checksum.digest, majority)) {
+                    failing_since[checksum.source] = null;
+                } else if (failing_since[checksum.source] == null) {
+                    failing_since[checksum.source] = checksum.tick;
+                }
+            }
+        }
+        for (failing_since, 0..) |since, source| {
+            if (since) |tick| {
+                try self.body_data.desyncs.append(self.allocator, .{
+                    .tick = tick,
+                    .source = @intCast(source),
+                });
+            }
+        }
     }
 
     pub fn process_armies(self: *Self) ParseError!void {

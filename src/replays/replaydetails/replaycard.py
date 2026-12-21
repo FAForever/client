@@ -34,6 +34,7 @@ from src import util
 from src.config import Settings
 from src.mapGenerator.mapgenManager import MapGeneratorManager
 from src.qt.utils import center_widget_on_screen
+from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.replayreader import Replay
 from src.replays.replaydetails.replayreader import ReplayException
 from src.replays.replaydetails.replayreader import ReplayParser
@@ -171,6 +172,14 @@ class ReplayDetailsCard(QtWidgets.QDialog):
         with open(db_path) as file:
             self.unitsdb = json.loads(file.read())
 
+        self.desync_warning = QtWidgets.QLabel()
+        self.desync_warning.setWordWrap(True)
+        self.desync_warning.setStyleSheet(
+            "background: rgb(32, 32, 37); color: orange; padding: 6px;",
+        )
+        self.desync_warning.hide()
+
+        self._layout.addWidget(self.desync_warning)
         self._layout.addWidget(self.replayTabs)
         self._layout.addWidget(self.statusBar)
         self._layout.setMenuBar(menubar)
@@ -208,8 +217,31 @@ class ReplayDetailsCard(QtWidgets.QDialog):
         widget = cast(TabWidget, self.replayTabs.widget(index))
         widget.initialize(self.loader.replay)
 
+    def show_desync_warning(self, replay: ReplayParser) -> None:
+        self.desync_warning.setVisible(bool(replay.desyncs))
+        if not replay.desyncs:
+            return
+        games = [
+            (
+                replay.players.get(desync["source"], "Unknown"),
+                seconds_to_human(desync["tick"] // 10),
+            )
+            for desync in replay.desyncs
+        ]
+        if len(games) == 1:
+            (name, time), = games
+            who = f"{name}'s game stopped matching the other players' games at {time}"
+        else:
+            listed = ", ".join(f"{name} (at {time})" for name, time in games)
+            who = f"the games of {listed} stopped matching the other players' games"
+        self.desync_warning.setText(
+            f"Desync: {who}. What happened in a desynced game afterwards differed from what the "
+            "other players saw, but orders are still shown as they were given.",
+        )
+
     def show_replay_exception_msg(self, msg: str) -> None:
         self.statusBar.showMessage("")
+        self.desync_warning.hide()
         msg = f"Can't parse this replay.<br/><br/>Error message:<br/><b>{msg}</b>"
         QtWidgets.QMessageBox.warning(self, "Error", msg)
 
@@ -304,6 +336,7 @@ class ReplayDetailsCard(QtWidgets.QDialog):
     @QtCore.pyqtSlot(int)
     def populatePages(self, ms: int) -> None:
         self.statusBar.showMessage(f"Download: {self.download_time} ms; Parse: {ms} ms")
+        self.show_desync_warning(self.loader.replay)
         self.replayTabs.setEnabled(True)
         self.tab_history.clear()
         self.on_tab_changed(0)

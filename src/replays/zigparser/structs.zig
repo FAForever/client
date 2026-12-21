@@ -146,6 +146,11 @@ pub const UnitGift = struct {
     units: u32,
 };
 
+pub const Desync = struct {
+    tick: u32,
+    source: u8,
+};
+
 pub const PauseRequest = struct {
     tick: u32,
     source: u8,
@@ -201,7 +206,6 @@ pub const ParseError = error{
     FileTooLong,
     SystemError,
     ValueError,
-    Desync,
     InvalidReplay,
     NoSpaceLeft,
 };

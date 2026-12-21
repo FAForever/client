@@ -76,6 +76,11 @@ class PauseRequest(TypedDict):
     pause: bool
 
 
+class Desync(TypedDict):
+    tick: int
+    source: int
+
+
 class Drawing(TypedDict):
     tick: int
     source: int
@@ -98,6 +103,7 @@ class ParsedReplayBody(TypedDict):
     unit_gifts: tuple[UnitGift, ...]
     pauses: tuple[PauseRequest, ...]
     drawings: tuple[Drawing, ...]
+    desyncs: tuple[Desync, ...]
 
 
 class ParsedReplay(TypedDict):

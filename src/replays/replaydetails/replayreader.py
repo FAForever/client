@@ -28,8 +28,11 @@ import re
 from collections import Counter
 from collections import defaultdict
 from collections.abc import Generator
+from collections.abc import Iterable
 from datetime import datetime
 from functools import cached_property
+from itertools import groupby
+from operator import itemgetter
 from typing import Any
 from typing import NamedTuple
 from typing import cast
@@ -56,6 +59,7 @@ from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.replayformat import UnitRole
 from src.replays.replaydetails.replayformat import entity_family
 from src.replays.replaydetails.tabs.gamestats_types import GameStats
+from src.replays.replaydetails.types import Desync
 from src.replays.replaydetails.types import Drawing
 from src.replays.replaydetails.types import GameResult
 from src.replays.replaydetails.types import OrderPoint
@@ -78,6 +82,28 @@ try:
 except ImportError:
     logger.warning("Zig replay parser not found")
     parse_replaydata = None
+
+
+# a check is failed by a source whose digest differs from the most common across sources,
+# checks with no such digest are skipped
+def find_desyncs(checksums: Iterable[tuple[int, int, bytes]]) -> list[Desync]:
+    failing_since: dict[int, int | None] = {}
+    for tick, group in groupby(sorted(checksums, key=itemgetter(0)), key=itemgetter(0)):
+        checks = list(group)
+        counts = Counter(digest for _, _, digest in checks).most_common(2)
+        if len(counts) > 1 and counts[0][1] == counts[1][1]:
+            continue
+        majority = counts[0][0]
+        for _, source, digest in checks:
+            if digest == majority:
+                failing_since[source] = None
+            elif failing_since.get(source) is None:
+                failing_since[source] = tick
+    return [
+        {"tick": tick, "source": source}
+        for source, tick in sorted(failing_since.items())
+        if tick is not None
+    ]
 
 
 def qdata_stream(body: bytes) -> QDataStream:
@@ -149,6 +175,7 @@ class ReplayParser(QObject):
         self.unit_gifts: list[UnitGift] = []
         self.pauses: list[PauseRequest] = []
         self.drawings: list[Drawing] = []
+        self.desyncs: list[Desync] = []
 
     def set_file(self, file: str) -> None:
         self.filename = file
@@ -253,8 +280,7 @@ class ReplayParser(QObject):
         device = self.binary.device()
         assert device is not None
 
-        prev_tick = -1
-        prev_digest = None
+        checksums: list[tuple[int, int, bytes]] = []
         prev_command_type = -1
         prev_command_tick = -1
         latest_commands: dict[tuple[int, int], _ConvertedCommands] = {}
@@ -298,11 +324,9 @@ class ReplayParser(QObject):
                     digest = self.binary.readRawData(16)
                     tick_num = self.binary.readUInt32()
 
-                    if tick_num == prev_tick and digest != prev_digest and not self.game_stats:
-                        raise ReplayException("DESYNC")
-
-                    prev_digest = digest
-                    prev_tick = tick_num
+                    # game stats is sort of an indicator of game end
+                    if not self.game_stats:
+                        checksums.append((tick_num, player, digest))
 
                 case ECmdStreamOp.CMDST_SetCommandTarget:
                     cmd_id = self.binary.readUInt32()
@@ -439,6 +463,7 @@ class ReplayParser(QObject):
             (*point, 0 if group is None else int(group_roles[group]))
             for point, group in zip(points, point_groups)
         ]
+        self.desyncs = find_desyncs(checksums)
         self.replayPercentage.emit(100)
 
     def process_moderator_event(self, function: str, lua: dict) -> None:
@@ -817,17 +842,14 @@ class ReplayParser(QObject):
         self.unit_gifts = parsed["body"]["unit_gifts"]
         self.pauses = parsed["body"]["pauses"]
         self.drawings = parsed["body"]["drawings"]
+        self.desyncs = parsed["body"]["desyncs"]
 
         return True
 
     def do_stuff(self) -> None:
         if self.binary == QDataStream():
             raise ReplayException("Invalid File Format or Data")
-        try:
-            compiled_lib_worked = self._parse_with_zig()
-        except RuntimeError:
-            raise ReplayException("DESYNC")
-        if not compiled_lib_worked:
+        if not self._parse_with_zig():
             self.parse_header()
             self.parse_ticks()
         self.post_process()

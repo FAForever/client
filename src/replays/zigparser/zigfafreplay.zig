@@ -21,17 +21,7 @@ fn parse_replaydata(_: [*c]py.PyObject, args: [*c]py.PyObject) callconv(.c) [*c]
 
     const size: usize = @intCast(buf.len);
     const body: []u8 = @as([*]u8, @ptrCast(buf.buf))[0..size];
-    var replay_parser = parser.parse(body, allocator) catch |err| {
-        switch (err) {
-            error.Desync => {
-                py.PyErr_SetString(py.PyExc_RuntimeError, "Replay is desynced");
-                return null;
-            },
-            else => {
-                return py.Py_BuildValue("");
-            },
-        }
-    };
+    var replay_parser = parser.parse(body, allocator) catch return py.Py_BuildValue("");
     defer replay_parser.deinit(allocator);
     return converter.convert_replaydata(replay_parser);
 }
@@ -52,17 +42,7 @@ fn parse_compressed(_: [*c]py.PyObject, args: [*c]py.PyObject) callconv(.c) [*c]
     const preprocessed = decompressor.decompress(compressed, allocator) catch return py.Py_BuildValue("");
     defer preprocessed.deinit(allocator);
 
-    var replay_parser = parser.parse(preprocessed.data, allocator) catch |err| {
-        switch (err) {
-            error.Desync => {
-                py.PyErr_SetString(py.PyExc_RuntimeError, "Replay is desynced");
-                return null;
-            },
-            else => {
-                return py.Py_BuildValue("");
-            },
-        }
-    };
+    var replay_parser = parser.parse(preprocessed.data, allocator) catch return py.Py_BuildValue("");
     defer replay_parser.deinit(allocator);
     return converter.convert_full(replay_parser, preprocessed.metadata.value);
 }
@@ -83,17 +63,7 @@ fn parse_file(_: [*c]py.PyObject, args: [*c]py.PyObject) callconv(.c) [*c]py.PyO
     const preprocessed = decompressor.decompress_file(io, path, allocator) catch return py.Py_BuildValue("");
     defer preprocessed.deinit(allocator);
 
-    var replay_parser = parser.parse(preprocessed.data, allocator) catch |err| {
-        switch (err) {
-            error.Desync => {
-                py.PyErr_SetString(py.PyExc_RuntimeError, "Replay is desynced");
-                return null;
-            },
-            else => {
-                return py.Py_BuildValue("");
-            },
-        }
-    };
+    var replay_parser = parser.parse(preprocessed.data, allocator) catch return py.Py_BuildValue("");
     defer replay_parser.deinit(allocator);
     return converter.convert_full(replay_parser, preprocessed.metadata.value);
 }
