@@ -130,6 +130,22 @@ pub const Reclaim = struct {
     prop: u32,
 };
 
+pub const ResourceGift = struct {
+    tick: u32,
+    army: u8,
+    to: u8,
+    // shares of what the giver had stored, the amounts given aren't recorded
+    mass: f32,
+    energy: f32,
+};
+
+pub const UnitGift = struct {
+    tick: u32,
+    army: u8,
+    to: u8,
+    units: u32,
+};
+
 pub const SiloBuild = struct {
     tick: u32,
     army: u8,

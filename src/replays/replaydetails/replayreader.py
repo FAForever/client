@@ -61,7 +61,9 @@ from src.replays.replaydetails.types import OrderPoint
 from src.replays.replaydetails.types import ParsedReplay
 from src.replays.replaydetails.types import Ping
 from src.replays.replaydetails.types import Reclaim
+from src.replays.replaydetails.types import ResourceGift
 from src.replays.replaydetails.types import SiloBuild
+from src.replays.replaydetails.types import UnitGift
 from src.replays.replaydetails.types import _ConvertedCommands
 from src.replays.replaydetails.utils import PLAYER_COLORS
 from src.util import COMMON_DIR
@@ -141,6 +143,8 @@ class ReplayParser(QObject):
         self.pings: list[Ping] = []
         self.silo_builds: list[SiloBuild] = []
         self.reclaims: list[Reclaim] = []
+        self.resource_gifts: list[ResourceGift] = []
+        self.unit_gifts: list[UnitGift] = []
 
     def set_file(self, file: str) -> None:
         self.filename = file
@@ -321,7 +325,14 @@ class ReplayParser(QObject):
                     # (default means all other faf replay parsers implement it this way)
                     # BUT there was a case with the replay 24470050, where only 3 bytes left
                     # after reading function and lua, which is not enough to read u32
-                    self.binary.skipRawData(message_len - 3 - (callback_end - callback_start))
+                    left = message_len - 3 - (callback_end - callback_start)
+                    # the callback's units, e.g. the ones given to a teammate
+                    units = 0
+                    if left >= 4:
+                        units = self.binary.readUInt32()
+                        left -= 4
+                    self.binary.skipRawData(left)
+                    self.append_team_event(function, lua, units)
 
                 case ECmdStreamOp.CMDST_ProcessInfoPair:
                     pair_start = device.pos()
@@ -479,6 +490,33 @@ class ReplayParser(QObject):
             self.reclaims.append({
                 "tick": self.ticks, "source": source, "prop": entity_id & ENTITY_SERIAL_MASK,
             })
+
+    def army_of(self, value: Any) -> int | None:
+        # callbacks number armies from 1 in the order of the replay header
+        if not isinstance(value, (int, float)) or not 1 <= value <= 256:
+            return None
+        return self.army_positions.get(int(value) - 1)
+
+    def append_team_event(self, function: str, lua: dict, units: int) -> None:
+        if not isinstance(lua, dict) or "Msg" in lua:
+            return
+        if (army := self.army_of(lua.get("From"))) is None:
+            return
+        tick = self.ticks
+        match function:
+            case "GiveResourcesToPlayer":
+                mass, energy = lua.get("Mass"), lua.get("Energy")
+                if (
+                    (to := self.army_of(lua.get("To"))) is not None and to != army
+                    and isinstance(mass, float) and isinstance(energy, float)
+                    and (mass > 0 or energy > 0)
+                ):
+                    self.resource_gifts.append({
+                        "tick": tick, "army": army, "to": to, "mass": mass, "energy": energy,
+                    })
+            case "GiveUnitsToPlayer":
+                if (to := self.army_of(lua.get("To"))) is not None and to != army and units > 0:
+                    self.unit_gifts.append({"tick": tick, "army": army, "to": to, "units": units})
 
     def append_chatline(self, function: str, lua: dict) -> None:
         if function != "GiveResourcesToPlayer" or "Msg" not in lua:
@@ -750,6 +788,8 @@ class ReplayParser(QObject):
         self.pings = parsed["body"]["pings"]
         self.silo_builds = parsed["body"]["silo_builds"]
         self.reclaims = parsed["body"]["reclaims"]
+        self.resource_gifts = parsed["body"]["resource_gifts"]
+        self.unit_gifts = parsed["body"]["unit_gifts"]
 
         return True
 

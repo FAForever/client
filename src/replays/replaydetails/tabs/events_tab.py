@@ -48,7 +48,9 @@ from src.replays.replaydetails.pixmaps import units_pixmaps
 from src.replays.replaydetails.replayreader import ReplayParser
 from src.replays.replaydetails.types import GameResult
 from src.replays.replaydetails.types import Ping
+from src.replays.replaydetails.types import ResourceGift
 from src.replays.replaydetails.types import SiloBuild
+from src.replays.replaydetails.types import UnitGift
 from src.replays.replaydetails.utils import PLAYER_COLORS
 
 
@@ -60,6 +62,8 @@ class EventType(enum.Enum):
     GAME_RESULT = enum.auto()
     PING = enum.auto()
     SILO_BUILD = enum.auto()
+    RESOURCES_GIVEN = enum.auto()
+    UNITS_GIVEN = enum.auto()
 
 
 PING_ICONS = {
@@ -104,7 +108,10 @@ class EventModelItem(QtListModelItem):
         match self.replay_event.typ:
             case EventType.ACU_UPGRADE:
                 return enhancement_pixmap(self.replay_event.faction, self.replay_event.picture_name)
-            case EventType.PING | EventType.SILO_BUILD:
+            case (
+                EventType.PING | EventType.SILO_BUILD | EventType.RESOURCES_GIVEN
+                | EventType.UNITS_GIVEN
+            ):
                 return action_pixmaps()[self.replay_event.picture_name]
             case _:
                 return units_pixmaps()[self.replay_event.picture_name]
@@ -264,6 +271,8 @@ class EventsTabUI:
         self.gameResultCheckBox = QCheckBox("Defeat / Victory")
         self.pingCheckBox = QCheckBox("Pings / Markers")
         self.siloBuildCheckBox = QCheckBox("Nuke / Missile Queued")
+        self.resourcesGivenCheckBox = QCheckBox("Resources Given")
+        self.unitsGivenCheckBox = QCheckBox("Units Given")
         self.event_checkboxes = (
             self.selectAllUpgradesCheckBox,
             self.acuUpgradesCheckBox,
@@ -273,6 +282,8 @@ class EventsTabUI:
             self.gameResultCheckBox,
             self.pingCheckBox,
             self.siloBuildCheckBox,
+            self.resourcesGivenCheckBox,
+            self.unitsGivenCheckBox,
         )
 
         for btn in self.event_checkboxes:
@@ -333,6 +344,8 @@ class EventsTab(QWidget):
         self.game_results: Sequence[GameResult] = ()
         self.pings: Sequence[Ping] = ()
         self.silo_builds: Sequence[SiloBuild] = ()
+        self.resource_gifts: Sequence[ResourceGift] = ()
+        self.unit_gifts: Sequence[UnitGift] = ()
 
         render_teams = Settings.get("replaycard.events/render_teams", default=False, type=bool)
         self.ui.showTeamsCheckBox.setChecked(render_teams)
@@ -405,6 +418,8 @@ class EventsTab(QWidget):
         self.game_results = parser.game_results
         self.pings = parser.pings
         self.silo_builds = parser.silo_builds
+        self.resource_gifts = parser.resource_gifts
+        self.unit_gifts = parser.unit_gifts
         self.teams = parser.teams
 
         self.clear()
@@ -484,12 +499,32 @@ class EventsTab(QWidget):
             notice = EventNotice(EventType.SILO_BUILD, picture_name)
             yield self._army_event(notice, build["tick"], build["army"], description)
 
+    def _resource_gift_events(self) -> Generator[ReplayEvent]:
+        notice = EventNotice(EventType.RESOURCES_GIVEN, "production_pix")
+        for gift in self.resource_gifts:
+            shares = " and ".join(
+                f"{share:.0%} of stored {resource}"
+                for resource, share in (("mass", gift["mass"]), ("energy", gift["energy"]))
+                if share > 0
+            )
+            description = f"Gave {shares} to {self.armies[gift['to']]['PlayerName']}"
+            yield self._army_event(notice, gift["tick"], gift["army"], description)
+
+    def _unit_gift_events(self) -> Generator[ReplayEvent]:
+        notice = EventNotice(EventType.UNITS_GIVEN, "capture_pix")
+        for gift in self.unit_gifts:
+            units = f"{gift['units']} unit{'s' if gift['units'] != 1 else ''}"
+            description = f"Gave {units} to {self.armies[gift['to']]['PlayerName']}"
+            yield self._army_event(notice, gift["tick"], gift["army"], description)
+
     def add_events(self) -> None:
         events = [
             *self._chat_events(),
             *self._game_result_events(),
             *self._ping_events(),
             *self._silo_build_events(),
+            *self._resource_gift_events(),
+            *self._unit_gift_events(),
         ]
         for event in sorted(events, key=attrgetter("tick")):
             self.events_model.add_replay_event(event)

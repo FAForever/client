@@ -45,6 +45,7 @@ from src.replays.replaydetails.tabs.frontline import FrontLineTab
 from src.replays.replaydetails.tabs.gamestats import GameStatsWidget
 from src.replays.replaydetails.tabs.heatmap import Heatmap
 from src.replays.replaydetails.tabs.maintab import ReplayInfoTab
+from src.replays.replaydetails.tabs.sharing import SharingTab
 
 
 class TabWidget(Protocol):
@@ -135,6 +136,7 @@ class ReplayDetailsCard(QtWidgets.QDialog):
         self.replay_info_tab = ReplayInfoTab(mapgen_manager)
         self.chat_tab = ChatTab()
         self.events_tab = EventsTab()
+        self.sharing_tab = SharingTab()
         self.build_order_tab = BuildOrderTab()
         self.heatmap_tab = Heatmap()
         self.front_line_tab = FrontLineTab()
@@ -148,6 +150,7 @@ class ReplayDetailsCard(QtWidgets.QDialog):
         self.replayTabs.addTab(self.replay_info_tab, "Info")
         self.replayTabs.addTab(self.chat_tab, "Chat")
         self.replayTabs.addTab(self.events_tab, "Events")
+        self.replayTabs.addTab(self.sharing_tab, "Sharing")
         self.replayTabs.addTab(self.build_order_tab, "Build Order")
         self.replayTabs.addTab(self.heatmap_tab, "Heatmap")
         self.replayTabs.addTab(self.front_line_tab, "Front Line")

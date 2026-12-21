@@ -53,6 +53,22 @@ class SiloBuild(TypedDict):
     kind: str
 
 
+class ResourceGift(TypedDict):
+    tick: int
+    army: int
+    to: int
+    # shares of what the giver had stored, the amounts given aren't recorded
+    mass: float
+    energy: float
+
+
+class UnitGift(TypedDict):
+    tick: int
+    army: int
+    to: int
+    units: int
+
+
 class ParsedReplayBody(TypedDict):
     ticks: int
     commands: dict[int, tuple[_ConvertedCommands, ...]]
@@ -65,6 +81,8 @@ class ParsedReplayBody(TypedDict):
     pings: tuple[Ping, ...]
     silo_builds: tuple[SiloBuild, ...]
     reclaims: tuple[Reclaim, ...]
+    resource_gifts: tuple[ResourceGift, ...]
+    unit_gifts: tuple[UnitGift, ...]
 
 
 class ParsedReplay(TypedDict):

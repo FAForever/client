@@ -16,6 +16,8 @@ const Ping = structs.Ping;
 const PlayerGameStats = structs.PlayerGameStats;
 const Point = structs.Point;
 const Reclaim = structs.Reclaim;
+const ResourceGift = structs.ResourceGift;
+const UnitGift = structs.UnitGift;
 const SiloBuild = structs.SiloBuild;
 
 const LUA_TYPE = @import("replayformat.zig").LUA_TYPE;
@@ -92,6 +94,8 @@ pub const BodyData = struct {
     pings: std.ArrayList(Ping),
     silo_builds: std.ArrayList(SiloBuild),
     reclaims: std.ArrayList(Reclaim),
+    resource_gifts: std.ArrayList(ResourceGift),
+    unit_gifts: std.ArrayList(UnitGift),
 
     pub fn init(allocator: Allocator) Self {
         return Self{
@@ -105,6 +109,8 @@ pub const BodyData = struct {
             .pings = .empty,
             .silo_builds = .empty,
             .reclaims = .empty,
+            .resource_gifts = .empty,
+            .unit_gifts = .empty,
         };
     }
 
@@ -134,6 +140,8 @@ pub const BodyData = struct {
         self.pings.deinit(allocator);
         self.silo_builds.deinit(allocator);
         self.reclaims.deinit(allocator);
+        self.resource_gifts.deinit(allocator);
+        self.unit_gifts.deinit(allocator);
     }
 };
 
@@ -427,6 +435,49 @@ pub const Parser = struct {
         );
     }
 
+    // callbacks number armies from 1 in the order of the replay header
+    fn army_of(self: *Self, value: ?LuaValue) ?u8 {
+        const number = switch (value orelse return null) {
+            .number => |number| number,
+            else => return null,
+        };
+        if (number < 1 or number > 256) return null;
+        return self.header_data.army_positions.get(@intFromFloat(number - 1));
+    }
+
+    fn append_team_event(
+        self: *Self,
+        function: []const u8,
+        lua: LuaValue,
+        units: u32,
+    ) ParseError!void {
+        if (lua != .table or lua.table.contains(.{ .string = "Msg" })) return;
+        const army = self.army_of(lua.table.get(.{ .string = "From" })) orelse return;
+        const tick = self.body_data.ticks;
+        const to = self.army_of(lua.table.get(.{ .string = "To" })) orelse return;
+        if (to == army) return;
+        if (std.mem.eql(u8, function, "GiveUnitsToPlayer")) {
+            if (units == 0) return;
+            try self.body_data.unit_gifts.append(
+                self.allocator,
+                .{ .tick = tick, .army = army, .to = to, .units = units },
+            );
+            return;
+        }
+
+        const mass = lua.table.get(.{ .string = "Mass" }) orelse return;
+        const energy = lua.table.get(.{ .string = "Energy" }) orelse return;
+        if (mass != .number or energy != .number) return;
+        if (mass.number <= 0 and energy.number <= 0) return;
+        try self.body_data.resource_gifts.append(self.allocator, .{
+            .tick = tick,
+            .army = army,
+            .to = to,
+            .mass = mass.number,
+            .energy = energy.number,
+        });
+    }
+
     fn process_lua_sim_callback(self: *Self, callback_size: u16) ParseError!void {
         const left_before = self.replay_buf.len;
 
@@ -435,10 +486,20 @@ pub const Parser = struct {
         defer lua.deinit(self.allocator);
 
         const left_after = self.replay_buf.len;
-        self.replay_buf.ignoreMany(callback_size - (left_before - left_after));
+        var left = callback_size - (left_before - left_after);
+        // the callback's units, e.g. the ones given to a teammate
+        var units: u32 = 0;
+        if (left >= 4) {
+            units = self.replay_buf.read_uint32();
+            left -= 4;
+        }
+        self.replay_buf.ignoreMany(left);
 
         if (std.mem.eql(u8, function, "GiveResourcesToPlayer")) {
             try self.append_chatline(lua);
+            try self.append_team_event(function, lua, units);
+        } else if (std.mem.eql(u8, function, "GiveUnitsToPlayer")) {
+            try self.append_team_event(function, lua, units);
         } else if (std.mem.eql(u8, function, "SendChatMessage")) {
             try self.append_observer_chatline(lua);
         } else if (std.mem.eql(u8, function, "ModeratorEvent")) {
