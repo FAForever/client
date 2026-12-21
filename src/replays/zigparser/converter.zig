@@ -56,7 +56,7 @@ pub fn convert_object(some_obj: anytype) [*c]py.PyObject {
             return dict;
         },
         .pointer => |ptr| {
-            if (@typeInfo(ptr.child) == .@"struct") {
+            if (@typeInfo(ptr.child) == .@"struct" or ptr.child == f32) {
                 const size: isize = @intCast(some_obj.len);
                 const tuple = py.PyTuple_New(size);
                 for (0.., some_obj) |i, obj| {
@@ -280,6 +280,7 @@ pub fn convert_body(replay_parser: parser.Parser) [*c]py.PyObject {
         "resource_gifts",
         "unit_gifts",
         "pauses",
+        "drawings",
     };
     const dict_values = [_][*c]py.PyObject{
         py_simple(u32, replay_parser.body_data.ticks),
@@ -296,6 +297,7 @@ pub fn convert_body(replay_parser: parser.Parser) [*c]py.PyObject {
         convert_object(replay_parser.body_data.resource_gifts.items),
         convert_object(replay_parser.body_data.unit_gifts.items),
         convert_object(replay_parser.body_data.pauses.items),
+        convert_object(replay_parser.body_data.drawings.items),
     };
     inline for (dict_keys, dict_values) |key, value| {
         _ = py.PyDict_SetItemString(dict, key, value);

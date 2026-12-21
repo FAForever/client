@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 from collections import Counter
@@ -204,6 +205,14 @@ class Heatmap(QWidget):
             checkbox.checkStateChanged.connect(self.update_pings)
             self.ping_checkboxes[kind] = checkbox
             pings_layout.addWidget(checkbox)
+        pings_layout.addSpacing(6)
+        pings_layout.addWidget(QLabel("Map drawings shared with allies:"))
+        self.drawings_checkbox = QCheckBox("Drawings")
+        self.drawings_checkbox.setChecked(
+            Settings.get("replaycard.heatmap/show_drawings", default=True, type=bool),
+        )
+        self.drawings_checkbox.checkStateChanged.connect(self.update_drawings)
+        pings_layout.addWidget(self.drawings_checkbox)
         pings_layout.addStretch()
 
         self.reclaim_tab = QWidget()
@@ -388,10 +397,13 @@ class Heatmap(QWidget):
         self.pts_norm = []
         self.pings: list[tuple[int, str, int, dict]] = []
         self.reclaims: list[tuple[int, int, dict]] = []
+        self.drawings: list[tuple[int, int, list[float], list[float]]] = []
+        self.drawing_lines: dict[int, pg.PlotDataItem] = {}
 
     def initialize(self, replay: ReplayParser) -> None:
         self.set_pts(replay)
         self.set_pings(replay)
+        self.set_drawings(replay)
         self.setup_players_filter(replay)
         self.create_heatmap(replay.ticks)
         self.set_map_foreground(replay)
@@ -455,6 +467,7 @@ class Heatmap(QWidget):
                 [kind for kind, box in self.ping_checkboxes.items() if not box.isChecked()],
             )
             group.setValue("show_reclaims", self.reclaim_checkbox.isChecked())
+            group.setValue("show_drawings", self.drawings_checkbox.isChecked())
 
     def on_foreground_checked(self, state: Qt.CheckState) -> None:
         show = state == Qt.CheckState.Checked
@@ -475,6 +488,7 @@ class Heatmap(QWidget):
     def generate_new_heatmap(self) -> None:
         self.update_pings()
         self.update_reclaims()
+        self.update_drawings()
         if len(self.pts_norm) == 0:
             return
 
@@ -610,6 +624,45 @@ class Heatmap(QWidget):
             Qt.TransformationMode.SmoothTransformation,
         )
         self.foreground_image.setPixmap(pixmap.transformed(self.rotate_transform))
+
+    def set_drawings(self, replay: ReplayParser) -> None:
+        for line in self.drawing_lines.values():
+            self.viewbox.removeItem(line)
+        self.drawing_lines = {}
+        self.drawings = []
+
+        map_size = replay.map_pixel_size()
+        w = self.heatmap_properties.width - 1
+        h = self.heatmap_properties.height - 1
+        for drawing in replay.drawings:
+            if (army := replay.army.get(drawing["source"])) is None:
+                continue
+            points = drawing["points"]
+            xs = [x / map_size.width() * w for x in points[0::2]]
+            ys = [(1 - z / map_size.height()) * h for z in points[1::2]]
+            self.drawings.append((drawing["tick"], drawing["source"], xs, ys))
+            if drawing["source"] not in self.drawing_lines:
+                line = pg.PlotDataItem(pen=pg.mkPen(army_color(army), width=2), connect="finite")
+                line.setZValue(2)
+                self.viewbox.addItem(line)
+                self.drawing_lines[drawing["source"]] = line
+        self.drawings_checkbox.setText(f"Drawings ({len(self.drawings)})")
+        self.update_drawings()
+
+    def update_drawings(self) -> None:
+        low, high = self.heatmapRangeSlider.low(), self.heatmapRangeSlider.high()
+        lines: dict[int, tuple[list[float], list[float]]] = {
+            source: ([], []) for source in self.drawing_lines
+        }
+        if self.drawings_checkbox.isChecked():
+            for tick, source, xs, ys in self.drawings:
+                visible = source >= len(self.visible_players) or self.visible_players[source]
+                if visible and low < tick < high:
+                    line_xs, line_ys = lines[source]
+                    line_xs += [*xs, math.nan]
+                    line_ys += [*ys, math.nan]
+        for source, (xs, ys) in lines.items():
+            self.drawing_lines[source].setData(xs, ys)
 
     def set_reclaims(self, replay: ReplayParser, scmap: str | None) -> None:
         self.reclaims = []

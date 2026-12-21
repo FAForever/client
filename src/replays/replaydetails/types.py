@@ -76,6 +76,12 @@ class PauseRequest(TypedDict):
     pause: bool
 
 
+class Drawing(TypedDict):
+    tick: int
+    source: int
+    points: tuple[float, ...]
+
+
 class ParsedReplayBody(TypedDict):
     ticks: int
     commands: dict[int, tuple[_ConvertedCommands, ...]]
@@ -91,6 +97,7 @@ class ParsedReplayBody(TypedDict):
     resource_gifts: tuple[ResourceGift, ...]
     unit_gifts: tuple[UnitGift, ...]
     pauses: tuple[PauseRequest, ...]
+    drawings: tuple[Drawing, ...]
 
 
 class ParsedReplay(TypedDict):

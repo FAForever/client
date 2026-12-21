@@ -153,6 +153,18 @@ pub const PauseRequest = struct {
     pause: bool,
 };
 
+pub const Drawing = struct {
+    const Self = @This();
+
+    tick: u32,
+    source: u8,
+    points: []f32,
+
+    pub fn deinit(self: Self, allocator: Allocator) void {
+        allocator.free(self.points);
+    }
+};
+
 pub const SiloBuild = struct {
     tick: u32,
     army: u8,

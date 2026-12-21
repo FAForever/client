@@ -56,6 +56,7 @@ from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.replayformat import UnitRole
 from src.replays.replaydetails.replayformat import entity_family
 from src.replays.replaydetails.tabs.gamestats_types import GameStats
+from src.replays.replaydetails.types import Drawing
 from src.replays.replaydetails.types import GameResult
 from src.replays.replaydetails.types import OrderPoint
 from src.replays.replaydetails.types import ParsedReplay
@@ -147,6 +148,7 @@ class ReplayParser(QObject):
         self.resource_gifts: list[ResourceGift] = []
         self.unit_gifts: list[UnitGift] = []
         self.pauses: list[PauseRequest] = []
+        self.drawings: list[Drawing] = []
 
     def set_file(self, file: str) -> None:
         self.filename = file
@@ -328,6 +330,7 @@ class ReplayParser(QObject):
                     self.process_moderator_event(function, lua)
                     self.append_chatline(function, lua)
                     self.append_observer_chatline(function, lua, player)
+                    self.append_drawing(function, lua, player)
                     self.append_ping(function, lua)
 
                     callback_end = device.pos()
@@ -500,6 +503,20 @@ class ReplayParser(QObject):
             self.reclaims.append({
                 "tick": self.ticks, "source": source, "prop": entity_id & ENTITY_SERIAL_MASK,
             })
+
+    def append_drawing(self, function: str, lua: dict, source: int) -> None:
+        # a brush stroke shared with allies, its samples are x, height and z of each point
+        if function != "SharePaintingBrushStroke" or not isinstance(lua, dict):
+            return
+        painting = lua.get("ShareablePainting")
+        samples = painting.get("Samples") if isinstance(painting, dict) else None
+        if not isinstance(samples, dict) or len(samples) % 3 != 0:
+            return
+        values = [samples.get(float(index)) for index in range(1, len(samples) + 1)]
+        if not all(isinstance(value, float) for value in values):
+            return
+        points = tuple(value for index, value in enumerate(values) if index % 3 != 1)
+        self.drawings.append({"tick": self.ticks, "source": source, "points": points})
 
     def army_of(self, value: Any) -> int | None:
         # callbacks number armies from 1 in the order of the replay header
@@ -799,6 +816,7 @@ class ReplayParser(QObject):
         self.resource_gifts = parsed["body"]["resource_gifts"]
         self.unit_gifts = parsed["body"]["unit_gifts"]
         self.pauses = parsed["body"]["pauses"]
+        self.drawings = parsed["body"]["drawings"]
 
         return True
 

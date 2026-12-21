@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 
 const Chatline = structs.Chatline;
 const Command = structs.Command;
+const Drawing = structs.Drawing;
 const GameResult = structs.GameResult;
 const GameStats = structs.GameStats;
 const Luatable = structs.LuaTable;
@@ -98,6 +99,7 @@ pub const BodyData = struct {
     resource_gifts: std.ArrayList(ResourceGift),
     unit_gifts: std.ArrayList(UnitGift),
     pauses: std.ArrayList(PauseRequest),
+    drawings: std.ArrayList(Drawing),
 
     pub fn init(allocator: Allocator) Self {
         return Self{
@@ -114,6 +116,7 @@ pub const BodyData = struct {
             .resource_gifts = .empty,
             .unit_gifts = .empty,
             .pauses = .empty,
+            .drawings = .empty,
         };
     }
 
@@ -146,6 +149,10 @@ pub const BodyData = struct {
         self.resource_gifts.deinit(allocator);
         self.unit_gifts.deinit(allocator);
         self.pauses.deinit(allocator);
+        for (self.drawings.items) |drawing| {
+            drawing.deinit(allocator);
+        }
+        self.drawings.deinit(allocator);
     }
 };
 
@@ -415,6 +422,36 @@ pub const Parser = struct {
 
     // chat in observer mode, from observers and from defeated players, is only recorded this way,
     // other chat also comes as GiveResourcesToPlayer, which older replays only have
+    // a brush stroke shared with allies, its samples are x, height and z of each point
+    fn append_drawing(self: *Self, lua: LuaValue) ParseError!void {
+        if (lua != .table) return;
+        const painting = lua.table.get(.{ .string = "ShareablePainting" }) orelse return;
+        if (painting != .table) return;
+        const samples = painting.table.get(.{ .string = "Samples" }) orelse return;
+        if (samples != .table) return;
+        const count = samples.table.count();
+        if (count % 3 != 0) return;
+
+        for (0..count) |index| {
+            const value = samples.table.get(.{ .number = @floatFromInt(index + 1) }) orelse return;
+            if (value != .number) return;
+        }
+
+        const points = try self.allocator.alloc(f32, count / 3 * 2);
+        errdefer self.allocator.free(points);
+        var point: usize = 0;
+        for (0..count) |index| {
+            if (index % 3 == 1) continue;
+            points[point] = samples.table.get(.{ .number = @floatFromInt(index + 1) }).?.number;
+            point += 1;
+        }
+        try self.body_data.drawings.append(self.allocator, .{
+            .tick = self.body_data.ticks,
+            .source = self.player_source.?,
+            .points = points,
+        });
+    }
+
     fn append_observer_chatline(self: *Self, lua: LuaValue) ParseError!void {
         if (lua != .table) return;
         const msg = lua.table.get(.{ .string = "Msg" }) orelse return;
@@ -506,6 +543,8 @@ pub const Parser = struct {
             try self.append_team_event(function, lua, units);
         } else if (std.mem.eql(u8, function, "SendChatMessage")) {
             try self.append_observer_chatline(lua);
+        } else if (std.mem.eql(u8, function, "SharePaintingBrushStroke")) {
+            try self.append_drawing(lua);
         } else if (std.mem.eql(u8, function, "ModeratorEvent")) {
             try self.process_moderator_event(lua);
         } else if (std.mem.eql(u8, function, "SpawnPing") or
