@@ -1,21 +1,15 @@
-import os
 import sys
 from collections.abc import Sequence
 
 from PyQt6.QtCore import QRectF
 from PyQt6.QtCore import Qt
-from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QColor
-from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QCheckBox
 from PyQt6.QtWidgets import QDoubleSpinBox
 from PyQt6.QtWidgets import QFormLayout
-from PyQt6.QtWidgets import QGraphicsPixmapItem
 from PyQt6.QtWidgets import QHBoxLayout
 from PyQt6.QtWidgets import QLabel
-from PyQt6.QtWidgets import QPushButton
 from PyQt6.QtWidgets import QSizePolicy
-from PyQt6.QtWidgets import QSlider
 from PyQt6.QtWidgets import QSpinBox
 from PyQt6.QtWidgets import QStackedWidget
 from PyQt6.QtWidgets import QTabWidget
@@ -24,12 +18,12 @@ from PyQt6.QtWidgets import QWidget
 lazy import numpy as np
 lazy import pyqtgraph as pg
 
-from src.config import Settings
-from src.fa.maps import folderForMap
-from src.fa.maps_.preview import create_large_preview
 from src.qt.graphics.plotstyle import PlotColors
 from src.qt.graphics.plotstyle import apply_colors
-from src.replays.replaydetails.helpers import seconds_to_human
+from src.replays.replaydetails.playbackmap import PlaybackMap
+from src.replays.replaydetails.playbackmap import explain
+from src.replays.replaydetails.playbackmap import percent_slider
+from src.replays.replaydetails.playbackmap import saved
 from src.replays.replaydetails.playerfilter import PlayerFilterPanel
 from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.replayformat import UnitRole
@@ -54,8 +48,6 @@ MOVEMENT = frozenset(
 )
 GRID = 128
 SETTINGS = "replaycard.frontline"
-PLAYBACK_STEP = 10
-PLAYBACK_INTERVAL = 120
 TUG_STEP = 300
 MIN_ORDERS = 3
 ROLE_CHOICES = {
@@ -134,115 +126,46 @@ def tug_of_war(
     return [time / 600 for time in times], fronts[0], fronts[1]
 
 
-class TerritoryMap(QWidget):
+class TerritoryMap(PlaybackMap):
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(
+            window_unit=600, window_suffix=" min", window_range=(1, 15), window=3, step=10,
+        )
         self.points: list[OrderPoint] = []
         self.team_of: dict[int, int] = {}
         self.colors: list[QColor] = []
-        self.map_size = (1.0, 1.0)
 
-        layout = QVBoxLayout(self)
-        self.legend = QLabel()
-        layout.addWidget(self.legend)
-
-        self.view = pg.GraphicsView()
-        self.viewbox = pg.ViewBox(lockAspect=True, invertY=True)
-        self.view.setCentralItem(self.viewbox)
-        self.background = QGraphicsPixmapItem()
-        self.viewbox.addItem(self.background)
         self.territory = pg.ImageItem()
         self.viewbox.addItem(self.territory)
         self.front_line = pg.ImageItem()
         self.viewbox.addItem(self.front_line)
         self.orders = pg.ScatterPlotItem(size=4, pen=None)
         self.viewbox.addItem(self.orders)
-        layout.addWidget(self.view, 1)
 
-        controls = QHBoxLayout()
-        self.play = QPushButton("Play")
-        self.play.setCheckable(True)
-        self.play.toggled.connect(self.on_play)
-        controls.addWidget(self.play)
-        self.time = QSlider(Qt.Orientation.Horizontal)
-        self.time.valueChanged.connect(self.redraw)
-        controls.addWidget(self.time, 1)
-        self.time_label = QLabel()
-        controls.addWidget(self.time_label)
-        controls.addWidget(QLabel("Window"))
-        self.window = QSpinBox()
-        self.window.setRange(1, 15)
-        self.window.setValue(3)
-        self.window.setSuffix(" min")
-        self.window.valueChanged.connect(self.redraw)
-        controls.addWidget(self.window)
         self.count_builds = QCheckBox("Build orders")
         self.count_builds.setChecked(True)
         self.count_builds.toggled.connect(self.redraw)
-        controls.addWidget(self.count_builds)
+        self.controls.addWidget(self.count_builds)
         self.show_orders = QCheckBox("Show orders")
         self.show_orders.setChecked(True)
         self.show_orders.toggled.connect(self.redraw)
-        controls.addWidget(self.show_orders)
-        layout.addLayout(controls)
+        self.controls.addWidget(self.show_orders)
 
-        self.timer = QTimer(self)
-        self.timer.setInterval(PLAYBACK_INTERVAL)
-        self.timer.timeout.connect(self.step)
         self.visible: set[int] = set()
         self.roles = DEFAULT_ROLES
         self.smoothing = 2.5
         self.min_activity = 0.1
 
     def set_replay(self, replay: ReplayParser, teams: list[list[int]]) -> None:
-        self.play.setChecked(False)
         self.points = list(replay.pts)
         self.team_of = {army: index for index, team in enumerate(teams) for army in team}
         self.colors = team_colors(len(teams))
-        size = replay.map_pixel_size()
-        self.map_size = (float(size.width()), float(size.height()))
         self.legend.setText(teams_legend(replay, teams, self.colors))
-        self.time.setRange(0, replay.ticks // 10)
-        self.time.setValue(replay.ticks // 20)
-        self.viewbox.setRange(QRectF(0, 0, *self.map_size), padding=0.02)
+        self.set_time(replay, replay.ticks // 2)
         self.redraw()
 
-    def set_map_background(self, replay: ReplayParser) -> None:
-        folder = folderForMap(replay.map_folder_name())
-        if folder is None or not os.path.exists(folder):
-            self.background.setPixmap(QPixmap())
-            return
-        size = replay.map_pixel_size()
-        preview = create_large_preview(folder, scale=max(1, size.height() // 256))
-        self.background.setPixmap(
-            preview.scaled(
-                size,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            ),
-        )
-
-    def on_play(self, playing: bool) -> None:
-        if playing and self.time.value() >= self.time.maximum():
-            self.time.setValue(0)
-        self.play.setText("Pause" if playing else "Play")
-        if playing:
-            self.timer.start()
-        else:
-            self.timer.stop()
-
-    def step(self) -> None:
-        if self.time.value() >= self.time.maximum():
-            self.play.setChecked(False)
-        else:
-            self.time.setValue(self.time.value() + PLAYBACK_STEP)
-
     def redraw(self) -> None:
-        end = self.time.value() * 10
-        start = end - self.window.value() * 600
-        shown_start, shown_end = seconds_to_human(max(start, 0) // 10), seconds_to_human(end // 10)
-        self.time_label.setText(f"{shown_start} – {shown_end}")
-
+        start, end = self.time_window()
         count_builds = self.count_builds.isChecked()
         selected = [
             (x, y, self.team_of[source])
@@ -374,34 +297,6 @@ class TugOfWar(QWidget):
         apply_colors(self.plot)
 
 
-def explain(form: QFormLayout, control: QWidget, text: str) -> None:
-    tooltip = f"<p>{text}</p>"
-    control.setToolTip(tooltip)
-    if (label := form.labelForField(control)) is not None:
-        label.setToolTip(tooltip)
-
-
-def percent_slider() -> QSlider:
-    slider = QSlider(Qt.Orientation.Horizontal)
-    slider.setRange(0, 100)
-    return slider
-
-
-def saved[T: QCheckBox | QSlider | QSpinBox | QDoubleSpinBox](
-    control: T,
-    key: str,
-    default: bool | int | float,
-) -> T:
-    name = f"{SETTINGS}/{key}"
-    if isinstance(control, QCheckBox):
-        control.setChecked(Settings.get(name, default, type=bool))
-        control.toggled.connect(lambda value: Settings.set(name, value))
-    else:
-        control.setValue(Settings.get(name, default, type=type(default)))
-        control.valueChanged.connect(lambda value: Settings.set(name, value))
-    return control
-
-
 class FrontLineTab(QWidget):
     def __init__(self) -> None:
         super().__init__()
@@ -466,16 +361,16 @@ class FrontLineTab(QWidget):
         form = QFormLayout(page)
 
         form.addRow(QLabel("<b>Territory</b>"))
-        self.map_layer = saved(QCheckBox("Map layer"), "map_layer", True)
+        self.map_layer = saved(QCheckBox("Map layer"), f"{SETTINGS}/map_layer", True)
         form.addRow(self.map_layer)
-        self.map_opacity = saved(percent_slider(), "map_opacity", 60)
+        self.map_opacity = saved(percent_slider(), f"{SETTINGS}/map_opacity", 60)
         form.addRow("Map opacity", self.map_opacity)
-        self.territory_opacity = saved(percent_slider(), "territory_opacity", 60)
+        self.territory_opacity = saved(percent_slider(), f"{SETTINGS}/territory_opacity", 60)
         form.addRow("Territory opacity", self.territory_opacity)
         self.smoothing = QDoubleSpinBox()
         self.smoothing.setRange(0.5, 10)
         self.smoothing.setSingleStep(0.5)
-        form.addRow("Smoothing", saved(self.smoothing, "smoothing", 2.5))
+        form.addRow("Smoothing", saved(self.smoothing, f"{SETTINGS}/smoothing", 2.5))
         explain(
             form, self.smoothing,
             "Each order is spread over the area around it, measured in 1/128 of the map. "
@@ -485,21 +380,21 @@ class FrontLineTab(QWidget):
         self.min_activity = QSpinBox()
         self.min_activity.setRange(1, 50)
         self.min_activity.setSuffix(" %")
-        form.addRow("Minimum activity", saved(self.min_activity, "min_activity", 10))
+        form.addRow("Minimum activity", saved(self.min_activity, f"{SETTINGS}/min_activity", 10))
         explain(
             form, self.min_activity,
             "An area is claimed by a team only when its activity reaches this share of the "
             "busiest areas. With higher values areas with just a few orders, such as scouting, "
             "are left out, with lower values more of the map is coloured.",
         )
-        self.borders = saved(QCheckBox("Front line"), "borders", True)
+        self.borders = saved(QCheckBox("Front line"), f"{SETTINGS}/borders", True)
         form.addRow(self.borders)
 
         form.addRow(QLabel("<b>Tug of war</b>"))
         self.reach = QSpinBox()
         self.reach.setRange(50, 95)
         self.reach.setSuffix(" %")
-        form.addRow("Reach", saved(self.reach, "reach", 75))
+        form.addRow("Reach", saved(self.reach, f"{SETTINGS}/reach", 75))
         explain(
             form, self.reach,
             "A team's front is placed where this share of its orders lies behind it, towards its "

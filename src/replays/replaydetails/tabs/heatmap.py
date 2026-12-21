@@ -1,4 +1,3 @@
-import math
 import os
 import sys
 from collections import Counter
@@ -31,10 +30,8 @@ from src.fa.maps_.map_utils import get_scmap_file
 from src.fa.maps_.preview import create_large_preview
 from src.fa.maps_.props import read_map_props
 from src.qt.utils import block_signals
-from src.replays.replaydetails.helpers import ping_description
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.rangeslider import RangeSlider
-from src.replays.replaydetails.replayformat import EUnitCommandType
 from src.replays.replaydetails.replayformat import UnitRole
 from src.replays.replaydetails.replayformat import cmdTypeToString
 from src.replays.replaydetails.replayreader import ReplayParser
@@ -54,18 +51,6 @@ ROLE_CHOICES = {
     "Factory rally points": UnitRole.RALLY,
 }
 ALL_ROLES = ~UnitRole(0)
-
-PING_SYMBOLS = {
-    "Attack": "crosshair",
-    "Alert": "t1",
-    "Move": "o",
-    "Marker": "d",
-    "nuke": "star",
-}
-LAUNCH_TARGETS = {
-    EUnitCommandType.Nuke.value: ("Nuke launch", "p"),
-    EUnitCommandType.Tactical.value: ("Tactical missile launch", "x"),
-}
 
 
 def create_colorbar_hist() -> pg.HistogramLUTWidget:
@@ -185,36 +170,6 @@ class Heatmap(QWidget):
             players_layout.addWidget(checkbox)
         players_layout.addStretch()
 
-        self.pings_tab = QWidget()
-        self.pings_tab.setObjectName("overview_widget")
-        pings_layout = QVBoxLayout(self.pings_tab)
-
-        hidden_pings = Settings.get_list("replaycard.heatmap/hidden_pings", default=[])
-        self.ping_checkboxes: dict[str, QCheckBox] = {}
-        for kind in PING_SYMBOLS:
-            checkbox = QCheckBox(kind.capitalize())
-            checkbox.setChecked(kind not in hidden_pings)
-            checkbox.checkStateChanged.connect(self.update_pings)
-            self.ping_checkboxes[kind] = checkbox
-            pings_layout.addWidget(checkbox)
-        pings_layout.addSpacing(6)
-        pings_layout.addWidget(QLabel("Launch targets:"))
-        for kind, _ in LAUNCH_TARGETS.values():
-            checkbox = QCheckBox(kind)
-            checkbox.setChecked(kind not in hidden_pings)
-            checkbox.checkStateChanged.connect(self.update_pings)
-            self.ping_checkboxes[kind] = checkbox
-            pings_layout.addWidget(checkbox)
-        pings_layout.addSpacing(6)
-        pings_layout.addWidget(QLabel("Map drawings shared with allies:"))
-        self.drawings_checkbox = QCheckBox("Drawings")
-        self.drawings_checkbox.setChecked(
-            Settings.get("replaycard.heatmap/show_drawings", default=True, type=bool),
-        )
-        self.drawings_checkbox.checkStateChanged.connect(self.update_drawings)
-        pings_layout.addWidget(self.drawings_checkbox)
-        pings_layout.addStretch()
-
         self.reclaim_tab = QWidget()
         self.reclaim_tab.setObjectName("overview_widget")
         reclaim_layout = QVBoxLayout(self.reclaim_tab)
@@ -248,7 +203,6 @@ class Heatmap(QWidget):
         self.filter_tab_widget.addTab(self.players_scroll_area, "Players")
         self.filter_tab_widget.addTab(self.commands_scroll_area, "Commands")
         self.filter_tab_widget.addTab(self.units_tab, "Units")
-        self.filter_tab_widget.addTab(self.pings_tab, "Pings")
         self.filter_tab_widget.addTab(self.reclaim_tab, "Reclaim")
 
         _graphics_layout.addWidget(self.filter_tab_widget, 0, 2)
@@ -292,12 +246,6 @@ class Heatmap(QWidget):
         self.foreground_image.setVisible(visible)
         self.rotate_transform = QTransform().scale(1, -1)
         self.viewbox.addItem(self.foreground_image)
-
-        self.pings_scatter = pg.ScatterPlotItem(
-            size=14, hoverable=True, tip=lambda x, y, data: data,
-        )
-        self.pings_scatter.setZValue(2)
-        self.viewbox.addItem(self.pings_scatter)
 
         self.reclaim_scatter = pg.ScatterPlotItem(
             size=7, symbol="s", hoverable=True, tip=lambda x, y, data: data,
@@ -395,15 +343,10 @@ class Heatmap(QWidget):
         self.heatmap_properties = HeatmapProperties()
 
         self.pts_norm = []
-        self.pings: list[tuple[int, str, int, dict]] = []
         self.reclaims: list[tuple[int, int, dict]] = []
-        self.drawings: list[tuple[int, int, list[float], list[float]]] = []
-        self.drawing_lines: dict[int, pg.PlotDataItem] = {}
 
     def initialize(self, replay: ReplayParser) -> None:
         self.set_pts(replay)
-        self.set_pings(replay)
-        self.set_drawings(replay)
         self.setup_players_filter(replay)
         self.create_heatmap(replay.ticks)
         self.set_map_foreground(replay)
@@ -462,12 +405,7 @@ class Heatmap(QWidget):
             group.setValue("foreground_opacity", self.opacity_slider.value())
             group.setValue("visible_commands", self.visible_commands)
             group.setValue("visible_roles", int(self.visible_roles))
-            group.setValue(
-                "hidden_pings",
-                [kind for kind, box in self.ping_checkboxes.items() if not box.isChecked()],
-            )
             group.setValue("show_reclaims", self.reclaim_checkbox.isChecked())
-            group.setValue("show_drawings", self.drawings_checkbox.isChecked())
 
     def on_foreground_checked(self, state: Qt.CheckState) -> None:
         show = state == Qt.CheckState.Checked
@@ -486,9 +424,7 @@ class Heatmap(QWidget):
             box.setValue(value / 100)
 
     def generate_new_heatmap(self) -> None:
-        self.update_pings()
         self.update_reclaims()
-        self.update_drawings()
         if len(self.pts_norm) == 0:
             return
 
@@ -525,58 +461,6 @@ class Heatmap(QWidget):
         with block_signals(self.x_sigma) as x, block_signals(self.y_sigma) as y:
             x.setMaximum(max_sigma)
             y.setMaximum(max_sigma)
-
-    def set_pings(self, replay: ReplayParser) -> None:
-        map_size = replay.map_pixel_size()
-        w = self.heatmap_properties.width - 1
-        h = self.heatmap_properties.height - 1
-        kinds = Counter()
-        self.pings = []
-        for ping in replay.pings:
-            if ping["kind"] not in PING_SYMBOLS:
-                continue
-            kinds[ping["kind"]] += 1
-            army = replay.army[ping["army"]]
-            time = seconds_to_human(ping["tick"] // 10)
-            spot = {
-                "pos": (ping["x"] / map_size.width() * w, (1 - ping["y"] / map_size.height()) * h),
-                "symbol": PING_SYMBOLS[ping["kind"]],
-                "brush": pg.mkBrush(army_color(army)),
-                "pen": pg.mkPen("w"),
-                "data": f"{time} {army['PlayerName']}: {ping_description(ping)}",
-            }
-            self.pings.append((ping["tick"], ping["kind"], ping["army"], spot))
-        for tick, x, y, cmd_type, source, _ in replay.pts:
-            if (target := LAUNCH_TARGETS.get(cmd_type)) is None or source not in replay.army:
-                continue
-            kind, symbol = target
-            kinds[kind] += 1
-            army = replay.army[source]
-            spot = {
-                "pos": (x / map_size.width() * w, (1 - y / map_size.height()) * h),
-                "symbol": symbol,
-                "size": 18,
-                "brush": pg.mkBrush(army_color(army)),
-                "pen": pg.mkPen("w"),
-                "data": f"{seconds_to_human(tick // 10)} {army['PlayerName']}: {kind} ordered",
-            }
-            self.pings.append((tick, kind, source, spot))
-        for kind, checkbox in self.ping_checkboxes.items():
-            checkbox.setText(f"{kind.capitalize()} ({kinds[kind]})")
-
-    def update_pings(self) -> None:
-        low, high = self.heatmapRangeSlider.low(), self.heatmapRangeSlider.high()
-        self.pings_scatter.setData(
-            spots=[
-                spot
-                for tick, kind, army, spot in self.pings
-                if (
-                    self.ping_checkboxes[kind].isChecked()
-                    and (army >= len(self.visible_players) or self.visible_players[army])
-                    and low < tick < high
-                )
-            ],
-        )
 
     def points_normalized(
             self,
@@ -624,45 +508,6 @@ class Heatmap(QWidget):
             Qt.TransformationMode.SmoothTransformation,
         )
         self.foreground_image.setPixmap(pixmap.transformed(self.rotate_transform))
-
-    def set_drawings(self, replay: ReplayParser) -> None:
-        for line in self.drawing_lines.values():
-            self.viewbox.removeItem(line)
-        self.drawing_lines = {}
-        self.drawings = []
-
-        map_size = replay.map_pixel_size()
-        w = self.heatmap_properties.width - 1
-        h = self.heatmap_properties.height - 1
-        for drawing in replay.drawings:
-            if (army := replay.army.get(drawing["source"])) is None:
-                continue
-            points = drawing["points"]
-            xs = [x / map_size.width() * w for x in points[0::2]]
-            ys = [(1 - z / map_size.height()) * h for z in points[1::2]]
-            self.drawings.append((drawing["tick"], drawing["source"], xs, ys))
-            if drawing["source"] not in self.drawing_lines:
-                line = pg.PlotDataItem(pen=pg.mkPen(army_color(army), width=2), connect="finite")
-                line.setZValue(2)
-                self.viewbox.addItem(line)
-                self.drawing_lines[drawing["source"]] = line
-        self.drawings_checkbox.setText(f"Drawings ({len(self.drawings)})")
-        self.update_drawings()
-
-    def update_drawings(self) -> None:
-        low, high = self.heatmapRangeSlider.low(), self.heatmapRangeSlider.high()
-        lines: dict[int, tuple[list[float], list[float]]] = {
-            source: ([], []) for source in self.drawing_lines
-        }
-        if self.drawings_checkbox.isChecked():
-            for tick, source, xs, ys in self.drawings:
-                visible = source >= len(self.visible_players) or self.visible_players[source]
-                if visible and low < tick < high:
-                    line_xs, line_ys = lines[source]
-                    line_xs += [*xs, math.nan]
-                    line_ys += [*ys, math.nan]
-        for source, (xs, ys) in lines.items():
-            self.drawing_lines[source].setData(xs, ys)
 
     def set_reclaims(self, replay: ReplayParser, scmap: str | None) -> None:
         self.reclaims = []

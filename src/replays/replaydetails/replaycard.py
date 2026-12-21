@@ -45,6 +45,7 @@ from src.replays.replaydetails.tabs.frontline import FrontLineTab
 from src.replays.replaydetails.tabs.gamestats import GameStatsWidget
 from src.replays.replaydetails.tabs.heatmap import Heatmap
 from src.replays.replaydetails.tabs.maintab import ReplayInfoTab
+from src.replays.replaydetails.tabs.mapplayback import MapPlaybackTab
 from src.replays.replaydetails.tabs.sharing import SharingTab
 
 
@@ -140,10 +141,12 @@ class ReplayDetailsCard(QtWidgets.QDialog):
         self.build_order_tab = BuildOrderTab()
         self.heatmap_tab = Heatmap()
         self.front_line_tab = FrontLineTab()
+        self.map_playback_tab = MapPlaybackTab()
         self.charts_tab = ChartsTab()
         self.game_stats_tab = GameStatsWidget()
         self.replay_info_tab.map_obtained.connect(self.heatmap_tab.set_map_foreground)
         self.replay_info_tab.map_obtained.connect(self.front_line_tab.set_map_background)
+        self.replay_info_tab.map_obtained.connect(self.map_playback_tab.set_map_background)
 
         self.replayTabs = QtWidgets.QTabWidget()
         self.replayTabs.setEnabled(False)
@@ -154,6 +157,7 @@ class ReplayDetailsCard(QtWidgets.QDialog):
         self.replayTabs.addTab(self.build_order_tab, "Build Order")
         self.replayTabs.addTab(self.heatmap_tab, "Heatmap")
         self.replayTabs.addTab(self.front_line_tab, "Front Line")
+        self.replayTabs.addTab(self.map_playback_tab, "Map Playback")
         self.replayTabs.addTab(self.charts_tab, "Graph")
         self.replayTabs.addTab(self.game_stats_tab, "Game Stats")
 
