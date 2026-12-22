@@ -281,8 +281,7 @@ class ReplayParser(QObject):
         assert device is not None
 
         checksums: list[tuple[int, int, bytes]] = []
-        prev_command_type = -1
-        prev_command_tick = -1
+        prev_orders: dict[int, tuple[int, int]] = {}
         latest_commands: dict[tuple[int, int], _ConvertedCommands] = {}
         # units of every order, to tell the roles of ordered units once the game is parsed
         unit_groups: list[list[int]] = []
@@ -425,11 +424,9 @@ class ReplayParser(QObject):
                     if upgradeLua:
                         self.binary.skipRawData(1)
 
-                    if self.ticks != prev_command_tick or command_type != prev_command_type:
+                    if prev_orders.get(player) != (self.ticks, command_type):
                         self.cpmChart[player].append(self.ticks)
-
-                    prev_command_tick = self.ticks
-                    prev_command_type = command_type
+                    prev_orders[player] = (self.ticks, command_type)
 
                     command: _ConvertedCommands = {
                         "tick": self.ticks,

@@ -16,6 +16,11 @@ const ParseError = structs.ParseError;
 const PauseRequest = structs.PauseRequest;
 const Desync = structs.Desync;
 
+const OrderKind = struct {
+    tick: u32,
+    cmd_type: u8,
+};
+
 const Checksum = struct {
     tick: u32,
     source: u8,
@@ -175,8 +180,7 @@ pub const Parser = struct {
 
     player_source: ?u8 = null,
     checksums: std.ArrayList(Checksum) = .empty,
-    prev_command_tick: ?u32 = null,
-    prev_command_type: ?u8 = null,
+    prev_orders: [256]?OrderKind = @splat(null),
     latest_commands: std.AutoHashMap(u64, usize),
     // units of every order, to tell the roles of ordered units once the game is parsed
     group_units: std.ArrayList(u32) = .empty,
@@ -283,11 +287,12 @@ pub const Parser = struct {
         const cmd_type = self.replay_buf.next().?;
         const group = try self.add_unit_group(player, cmd_id, cmd_type, units_start, factory_command);
 
-        if (self.body_data.ticks != self.prev_command_tick or cmd_type != self.prev_command_type) {
+        const order = OrderKind{ .tick = self.body_data.ticks, .cmd_type = cmd_type };
+        const prev = self.prev_orders[player];
+        if (prev == null or prev.?.tick != order.tick or prev.?.cmd_type != order.cmd_type) {
             try self.append_chart_data(player);
         }
-        self.prev_command_tick = self.body_data.ticks;
-        self.prev_command_type = cmd_type;
+        self.prev_orders[player] = order;
 
         self.replay_buf.ignoreMany(4);
         try self.process_command_target(cmd_type, group);
