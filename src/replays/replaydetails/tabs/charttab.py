@@ -67,7 +67,7 @@ ICON_SIZE = 36
 SQUARE_SIZE = 10
 CELL_PADDING = 4
 COLUMNS = (
-    ("Player", "left"), ("Actions", "right"), ("Units ordered", "left"), ("Other orders", "left"),
+    ("Player", "left"), ("Commands", "right"), ("Units ordered", "left"), ("Other orders", "left"),
 )
 ORDER_NAMES = {
     "FormMove": "Move",
@@ -132,7 +132,7 @@ class ChartsTab(QWidget):
         with open(os.path.join(util.COMMON_DIR, "unitdb", "unitdb.json")) as file:
             self.unit_names: dict[str, str] = json.load(file)
         self.curves: dict[int, pg.PlotDataItem] = {}
-        self.actions: dict[int, np.ndarray] = {}
+        self.commands_per_minute: dict[int, np.ndarray] = {}
         self.order_ticks: dict[int, list[int]] = {}
         self.teams: list[list[int]] = []
         self.shown_start: int | None = None
@@ -150,7 +150,7 @@ class ChartsTab(QWidget):
         hint.setAlignment(Qt.AlignmentFlag.AlignRight)
         charts.addWidget(hint)
         self.plot = pg.PlotWidget()
-        self.plot.setLabel("left", "Actions / min")
+        self.plot.setLabel("left", "Commands / min")
         self.plot.setLabel("bottom", "Minutes")
         self.plot.setFixedHeight(300)
         self.plot.setMenuEnabled(False)
@@ -203,7 +203,7 @@ class ChartsTab(QWidget):
         for curve in self.curves.values():
             self.plot.removeItem(curve)
         self.curves = {}
-        self.actions = {
+        self.commands_per_minute = {
             army: per_minute(ticks, replay.ticks) for army, ticks in replay.cpmChart.items()
         }
         self.order_ticks = {
@@ -211,13 +211,14 @@ class ChartsTab(QWidget):
             for army, commands in replay.commands.items()
         }
         minutes = (np.arange(replay.ticks) + WINDOW / 2) / WINDOW
-        for army, values in self.actions.items():
+        for army, values in self.commands_per_minute.items():
             curve = self.plot.plot(minutes, values, pen=pg.mkPen(army_color(replay.army[army])))
             curve.setDownsampling(auto=True, method="peak")
             curve.setClipToView(True)
             self.curves[army] = curve
         highest = max(
-            (int(values.max()) for values in self.actions.values() if len(values)), default=1,
+            (int(values.max()) for values in self.commands_per_minute.values() if len(values)),
+            default=1,
         )
         length = replay.ticks / WINDOW
         self.plot.setLimits(xMin=0, xMax=length, yMin=0, yMax=highest * 1.05)
@@ -291,41 +292,42 @@ class ChartsTab(QWidget):
 
     def player_row(self, army: int, start: int, end: int) -> str:
         ticks = self.order_ticks.get(army, [])
-        commands = self.replay.commands.get(army, [])
-        commands = commands[bisect_left(ticks, start):bisect_left(ticks, end)]
-        actions = int(self.actions[army][start]) if start < len(self.actions[army]) else 0
+        orders = self.replay.commands.get(army, [])
+        orders = orders[bisect_left(ticks, start):bisect_left(ticks, end)]
+        counts = self.commands_per_minute[army]
+        commands = int(counts[start]) if start < len(counts) else 0
         orders_given = ""
-        if len(commands) != actions:
-            orders_given = f"<br/><small>{len(commands)} orders</small>"
+        if len(orders) != commands:
+            orders_given = f"<br/><small>{len(orders)} orders</small>"
 
         units: Counter[str] = Counter()
-        orders: Counter[str] = Counter()
-        for command in commands:
-            kind = cmdTypeToString[command["cmd_type"]]
+        other_orders: Counter[str] = Counter()
+        for order in orders:
+            kind = cmdTypeToString[order["cmd_type"]]
             if kind in BUILDS:
-                if (count := command["count"] if kind != "Upgrade" else 1) > 0:
-                    units[command["blueprint"]] += count
+                if (count := order["count"] if kind != "Upgrade" else 1) > 0:
+                    units[order["blueprint"]] += count
             elif kind == "Script":
-                lua = command["upgrades"] or {}
+                lua = order["upgrades"] or {}
                 if enhancement := lua.get("Enhancement"):
-                    orders[f"Enhancement {spaced(enhancement)}"] += 1
+                    other_orders[f"Enhancement {spaced(enhancement)}"] += 1
                 elif task := lua.get("TaskName"):
-                    orders[spaced(task)] += 1
+                    other_orders[spaced(task)] += 1
             elif kind != "NONE":
-                orders[ORDER_NAMES.get(kind) or spaced(kind).capitalize()] += 1
+                other_orders[ORDER_NAMES.get(kind) or spaced(kind).capitalize()] += 1
 
         icons = "".join(
             self.unit_icon(blueprint, count) for blueprint, count in units.most_common()
         )
         other = " · ".join(
             html.escape(f"{order} {count}").replace(" ", "&nbsp;")
-            for order, count in orders.most_common()
+            for order, count in other_orders.most_common()
         )
         name = html.escape(str(self.replay.army[army]["PlayerName"]))
         return (
             f"<tr><td valign='top' nowrap>"
             f"<img src='player:{army}' style='vertical-align: middle'/> {name}</td>"
-            f"<td valign='top' align='right'>{actions}{orders_given}</td>"
+            f"<td valign='top' align='right'>{commands}{orders_given}</td>"
             f"<td valign='top'>{icons}</td><td valign='top'>{other}</td></tr>"
         )
 
@@ -359,7 +361,7 @@ class ChartsTab(QWidget):
         )
         padding = 2 * CELL_PADDING + space
         player = max(player, bold_metrics.horizontalAdvance(COLUMNS[0][0])) + padding
-        actions = max(
+        commands = max(
             bold_metrics.horizontalAdvance(COLUMNS[1][0]), metrics.horizontalAdvance("9999 orders"),
         ) + padding
         document = self.orders.document()
@@ -367,9 +369,9 @@ class ChartsTab(QWidget):
         viewport = self.orders.viewport()
         assert viewport is not None
         self.table_width = viewport.width()
-        rest = max(0, int(viewport.width() - 2 * document.documentMargin()) - player - actions)
+        rest = max(0, int(viewport.width() - 2 * document.documentMargin()) - player - commands)
         units = rest * 3 // 5
-        return [player, actions, units, rest - units]
+        return [player, commands, units, rest - units]
 
     def on_resized(self) -> None:
         viewport = self.orders.viewport()
