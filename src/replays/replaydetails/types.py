@@ -108,8 +108,3 @@ class ParsedReplayBody(TypedDict):
 class ParsedReplay(TypedDict):
     header: ParsedReplayHeader
     body: ParsedReplayBody
-
-
-class ChartRollingWindowData(TypedDict):
-    max_cpm: int
-    cpm_data: dict[int, list[int]]
