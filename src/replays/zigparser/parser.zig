@@ -63,9 +63,9 @@ pub const HeaderData = struct {
     version: []const u8,
     mods: LuaValue,
     scenario_info: LuaValue,
-    players: std.AutoHashMap(u8, []const u8),
-    observers: std.AutoHashMap(usize, []const u8),
-    armies: std.AutoHashMap(u8, LuaValue),
+    players: std.array_hash_map.Auto(u8, []const u8),
+    observers: std.array_hash_map.Auto(usize, []const u8),
+    armies: std.array_hash_map.Auto(u8, LuaValue),
     army_positions: std.AutoHashMap(u8, u8),
     random_seed: u32,
 
@@ -75,25 +75,24 @@ pub const HeaderData = struct {
             .version = "",
             .mods = LuaValue.nil,
             .scenario_info = LuaValue.nil,
-            .players = std.AutoHashMap(u8, []const u8).init(allocator),
-            .observers = std.AutoHashMap(usize, []const u8).init(allocator),
-            .armies = std.AutoHashMap(u8, LuaValue).init(allocator),
+            .players = .empty,
+            .observers = .empty,
+            .armies = .empty,
             .army_positions = std.AutoHashMap(u8, u8).init(allocator),
             .random_seed = 0,
         };
     }
     pub fn deinit(self: *Self, allocator: Allocator) void {
-        self.players.deinit();
-        self.observers.deinit();
+        self.players.deinit(allocator);
+        self.observers.deinit(allocator);
 
         self.mods.deinit(allocator);
         self.scenario_info.deinit(allocator);
 
-        var iterator = self.armies.valueIterator();
-        while (iterator.next()) |value| {
+        for (self.armies.values()) |*value| {
             value.deinit(allocator);
         }
-        self.armies.deinit();
+        self.armies.deinit(allocator);
         self.army_positions.deinit();
     }
 };
@@ -813,7 +812,7 @@ pub const Parser = struct {
                     return ParseError.InvalidReplay;
                 };
                 if (!civilian.boolean) {
-                    try self.header_data.armies.put(ai_army_num, player_data);
+                    try self.header_data.armies.put(self.allocator, ai_army_num, player_data);
                     try self.header_data.army_positions.put(@intCast(position), ai_army_num);
                     ai_army_num += 1;
                 } else {
@@ -821,7 +820,7 @@ pub const Parser = struct {
                 }
             } else {
                 // human armies
-                try self.header_data.armies.put(player_source, player_data);
+                try self.header_data.armies.put(self.allocator, player_source, player_data);
                 try self.header_data.army_positions.put(@intCast(position), player_source);
                 self.replay_buf.ignoreNext();
             }
@@ -836,9 +835,9 @@ pub const Parser = struct {
             // but unfortunately it is not
             const mystery = self.replay_buf.read_uint32();
             if (mystery == 0) {
-                try self.header_data.observers.put(i, name);
+                try self.header_data.observers.put(self.allocator, i, name);
             } else {
-                try self.header_data.players.put(@as(u8, @intCast(i)), name);
+                try self.header_data.players.put(self.allocator, @as(u8, @intCast(i)), name);
             }
         }
     }
