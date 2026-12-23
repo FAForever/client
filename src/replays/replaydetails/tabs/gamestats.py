@@ -17,6 +17,7 @@ from src.qt.graphics.plotstyle import apply_colors
 from src.replays.replaydetails.replayreader import ReplayParser
 from src.replays.replaydetails.tabs.gamestats_types import GameStats
 from src.replays.replaydetails.tabs.gamestats_types import PlayerGameStats
+from src.replays.replaydetails.tabs.gamesummary import SummaryView
 
 UNIT_TYPES = {
     "land": "Land",
@@ -42,10 +43,19 @@ class PlotsUI:
         main_layout.setContentsMargins(0, 0, 0, 0)
         self.tabs = QTabWidget()
 
-        score_tab = QWidget()
-        self.scoreLayout = QVBoxLayout(score_tab)
-        self.scoreLayout.setContentsMargins(0, 6, 0, 0)
-        self.tabs.addTab(score_tab, "Scores")
+        summary_tab = QWidget()
+        summary_layout = QVBoxLayout(summary_tab)
+        summary_layout.setContentsMargins(0, 6, 0, 0)
+        note = QLabel(
+            "Figures are taken from the summary the game writes at its end. Players are sorted "
+            "within their team by the clicked column, and the team total is shown under them. "
+            "The same order is used in the charts.",
+        )
+        note.setWordWrap(True)
+        summary_layout.addWidget(note)
+        self.summary = SummaryView()
+        summary_layout.addWidget(self.summary)
+        self.tabs.addTab(summary_tab, "Summary")
 
         resource_tab = QWidget()
         self.resourceLayout = QGridLayout(resource_tab)
@@ -100,7 +110,7 @@ class PlotsWidget(QWidget):
         self.units_tab_history = set()
 
         self.tab_fillers = (
-            self.add_score_plot,
+            lambda: None,  # the summary is filled when the replay is set
             self.add_resource_plots,
             self.add_unit_plots,
             self.add_balance_plots,
@@ -110,9 +120,9 @@ class PlotsWidget(QWidget):
             self.add_unit_breakdown_plots,
         )
 
-    def initialize(self, data: GameStats) -> None:
+    def initialize(self, data: GameStats, replay: ReplayParser) -> None:
         self.stats = tuple(data["stats"])
-        self.add_score_plot()
+        self.ui.summary.set_stats(replay, list(self.stats))
         self.tab_history.add(0)
 
     def on_units_tab_changed(self, index: int) -> None:
@@ -361,27 +371,6 @@ class PlotsWidget(QWidget):
             self.ui.balanceLayout.addWidget(plot, index // 2, index % 2)
         self.ui.balanceLayout.addWidget(self._create_kd_plot(), 1, 1)
 
-    def add_score_plot(self) -> None:
-        score_plot = pg.PlotWidget(title="Player Scores")
-        score_plot.setLabel("left", "Score")
-
-        player_names = [player["name"] for player in self.stats]
-        player_scores = [player["general"]["score"] for player in self.stats]
-
-        x_pos = np.arange(len(player_names))
-        score_bar = LabeledBarGraphItem(
-            categories=player_names,
-            x=x_pos,
-            height=player_scores,
-            width=BAR_GROUP_WIDTH,
-            brush=PlotColors.from_theme().palette[0],
-            name="Score",
-        )
-        score_plot.addItem(score_bar.item)
-        score_plot.getAxis("bottom").setTicks([[(i, name) for i, name in enumerate(player_names)]])
-        apply_colors(score_plot)
-        self.ui.scoreLayout.addWidget(score_plot)
-
 
 class GameStatsUI:
     def _no_data(self) -> QLabel:
@@ -408,7 +397,7 @@ class GameStatsWidget(QWidget):
 
     def initialize(self, replay: ReplayParser) -> None:
         self._remove_old_plots()
-        self.draw_stats(replay.game_stats)
+        self.draw_stats(replay)
 
     def _remove_old_plots(self) -> None:
         while self.ui.stack.count() > 1:
@@ -417,10 +406,11 @@ class GameStatsWidget(QWidget):
             self.ui.stack.removeWidget(w)
             w.deleteLater()
 
-    def draw_stats(self, data: GameStats) -> None:
+    def draw_stats(self, replay: ReplayParser) -> None:
+        data = replay.game_stats
         if not data:
             return
         plots = PlotsWidget()
         self.ui.stack.addWidget(plots)
-        plots.initialize(data)
+        plots.initialize(data, replay)
         self.ui.stack.setCurrentIndex(1)
