@@ -33,6 +33,7 @@ class Totals(NamedTuple):
     mass_in: float
     mass_reclaimed: float
     mass_out: float
+    mass_wasted: float
     energy_in: float
     energy_wasted: float
     built: float
@@ -51,6 +52,7 @@ def player_totals(stats: PlayerGameStats, end: int) -> Totals:
         mass_in=resources["massin"]["total"],
         mass_reclaimed=resources["massin"]["reclaimed"],
         mass_out=resources["massout"]["total"],
+        mass_wasted=resources["massout"]["excess"],
         energy_in=resources["energyin"]["total"],
         energy_wasted=resources["energyout"]["excess"],
         built=general["built"]["count"],
@@ -127,6 +129,16 @@ COLUMNS = (
         lambda t: t.mass_out, short, lambda t: f"{t.mass_out:,.0f} mass",
     ),
     Column(
+        "Mass wasted", "Share of collected mass",
+        lambda t: share(t.mass_wasted, t.mass_in), percent,
+        lambda t: f"{t.mass_wasted:,.0f} of {t.mass_in:,.0f} mass wasted",
+        stacked=False,
+    ),
+    Column(
+        "Energy collected", "Produced and reclaimed",
+        lambda t: t.energy_in, short, lambda t: f"{t.energy_in:,.0f} energy",
+    ),
+    Column(
         "Energy wasted", "Share of collected energy",
         lambda t: share(t.energy_wasted, t.energy_in), percent,
         lambda t: f"{t.energy_wasted:,.0f} of {t.energy_in:,.0f} energy wasted",
@@ -187,7 +199,7 @@ class SummaryTable(QTableWidget):
         for index, (title, tooltip) in enumerate(
             [("Player", ""), *((column.title, column.tooltip) for column in COLUMNS)],
         ):
-            item = QTableWidgetItem(title)
+            item = QTableWidgetItem(title.replace(" ", "\n"))
             item.setToolTip(tooltip)
             self.setHorizontalHeaderItem(index, item)
         header = self.horizontalHeader()
@@ -439,7 +451,10 @@ class SummaryView(QSplitter):
                 for army, totals in players
             )
         reference = 1.0 if column is TRADE else None
-        self.players_chart.show_bars(f"{column.title} by player", rows, column.text, reference)
+        longest = 0.05 if column.text is percent else 0
+        self.players_chart.show_bars(
+            f"{column.title} by player", rows, column.text, reference, longest,
+        )
 
         self.teams_chart.plot.setVisible(len(groups) > 1)
         team_rows: Rows = []
@@ -452,5 +467,5 @@ class SummaryView(QSplitter):
             team_rows.append((team, shares))
         title = "players' shares" if column.stacked else "team value"
         self.teams_chart.show_bars(
-            f"{column.title} by team, {title}", team_rows, column.text, reference,
+            f"{column.title} by team, {title}", team_rows, column.text, reference, longest,
         )
