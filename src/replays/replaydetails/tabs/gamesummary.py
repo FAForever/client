@@ -12,9 +12,11 @@ from PyQt6.QtWidgets import QSplitter
 from PyQt6.QtWidgets import QTableWidget
 from PyQt6.QtWidgets import QTableWidgetItem
 from PyQt6.QtWidgets import QTabWidget
+from PyQt6.QtWidgets import QToolTip
 from PyQt6.QtWidgets import QVBoxLayout
 from PyQt6.QtWidgets import QWidget
 lazy import pyqtgraph as pg
+lazy from pyqtgraph.GraphicsScene.mouseEvents import HoverEvent
 
 from src.qt.graphics.plotstyle import PlotColors
 from src.qt.graphics.plotstyle import apply_colors
@@ -264,23 +266,42 @@ class SummaryTable(QTableWidget):
             self.setItem(row, index, item)
 
 
+class Bar(NamedTuple):
+    value: float
+    color: str
+    tooltip: str
+
+
+type Rows = list[tuple[str, list[Bar]]]
+
+BAR_HEIGHT = 0.7
+
+
 class BarChart:
     def __init__(self) -> None:
         self.text: Callable[[float], str] = short
         axis = pg.AxisItem("bottom")
         axis.enableAutoSIPrefix(False)
-        axis.tickStrings = lambda values, scale, spacing: [self.text(value) for value in values]
+        axis.tickStrings = self.tick_strings
         self.plot = pg.PlotWidget(axisItems={"bottom": axis})
         self.plot.setMenuEnabled(False)
-        self.plot.setMouseEnabled(x=False, y=False)
+        self.plot.setMouseEnabled(x=True, y=False)
         self.plot.hideButtons()
         self.plot.getPlotItem().invertY(True)
         self.colors = PlotColors.from_theme()
 
+    def tick_strings(self, values: list[float], scale: float, spacing: float) -> list[str]:
+        if len({self.text(index * spacing + min(values, default=0)) for index in range(5)}) == 5:
+            return [self.text(value) for value in values]
+        # too close to each other for the short form
+        if self.text is percent:
+            return [f"{value * 100:.4g}%" for value in values]
+        return [f"{value:,.10g}" for value in values]
+
     def show_bars(
         self,
         title: str,
-        rows: list[tuple[str, list[tuple[float, str]]]],
+        rows: Rows,
         text: Callable[[float], str],
         reference: float | None = None,
         longest: float = 0,
@@ -288,27 +309,29 @@ class BarChart:
         plot = self.plot
         plot.clear()
         self.text = text
-        starts, positions, widths, brushes = [], [], [], []
+        starts, positions, widths, brushes, tooltips = [], [], [], [], []
         for y, (_, bars) in enumerate(rows):
             end = 0.0
-            for value, color in bars:
+            for bar in bars:
                 starts.append(end)
                 positions.append(y)
-                widths.append(value)
-                brushes.append(pg.mkBrush(color))
-                end += value
+                widths.append(bar.value)
+                brushes.append(pg.mkBrush(bar.color))
+                tooltips.append(bar.tooltip)
+                end += bar.value
             if bars:
                 label = pg.TextItem(f" {text(end)}", color=self.colors.text, anchor=(0, 0.5))
                 label.setPos(end, y)
                 plot.addItem(label)
             longest = max(longest, end)
         if widths:
-            plot.addItem(
-                pg.BarGraphItem(
-                    x0=starts, y=positions, width=widths, height=0.7, brushes=brushes,
-                    pen=pg.mkPen(self.colors.background),
-                ),
+            item = pg.BarGraphItem(
+                x0=starts, y=positions, width=widths, height=BAR_HEIGHT, brushes=brushes,
+                pen=pg.mkPen(self.colors.background),
             )
+            places = list(zip(starts, positions, widths, tooltips))
+            item.hoverEvent = lambda event: self.on_hover(event, item, places)
+            plot.addItem(item)
         if reference is not None:
             line = pg.InfiniteLine(
                 reference, angle=90, pen=pg.mkPen(self.colors.text, style=Qt.PenStyle.DashLine),
@@ -316,10 +339,31 @@ class BarChart:
             plot.addItem(line)
             longest = max(longest, reference)
         plot.getAxis("left").setTicks([[(y, label) for y, (label, _) in enumerate(rows) if label]])
-        plot.setXRange(0, (longest or 1) * 1.2, padding=0)
+        width = (longest or 1) * 1.2
+        plot.setLimits(xMin=0, xMax=width, minXRange=width / 1000)
+        plot.setXRange(0, width, padding=0)
         plot.setYRange(-0.6, len(rows) - 0.4, padding=0)
         plot.setTitle(title)
         apply_colors(plot)
+
+    def on_hover(
+        self,
+        event: HoverEvent,
+        item: pg.BarGraphItem,
+        places: list[tuple[float, int, float, str]],
+    ) -> None:
+        text = ""
+        if not event.isExit():
+            x, y = event.pos()
+            for start, position, width, tooltip in places:
+                if start <= x <= start + width and abs(y - position) <= BAR_HEIGHT / 2:
+                    text = tooltip
+        # Qt replaces the shown tooltip with the item's own after a moment
+        item.setToolTip(text)
+        if text:
+            QToolTip.showText(event.screenPos().toPoint(), text, self.plot)
+        else:
+            QToolTip.hideText()
 
 
 class SummaryView(QSplitter):
@@ -377,30 +421,35 @@ class SummaryView(QSplitter):
         column, replay = CHARTED[self.chart_tabs.currentIndex()], self.table.replay
         groups = self.table.groups()
 
-        def bar(army: int, totals: Totals) -> list[tuple[float, str]]:
+        def bars(name: str, color: str, totals: Totals) -> list[Bar]:
             value = column.value(totals)
-            return [] if value is None else [(value, army_color(replay.army[army]))]
+            tooltip = f"{name}: {column.detail(totals)}"
+            return [] if value is None else [Bar(value, color, tooltip)]
 
-        rows: list[tuple[str, list[tuple[float, str]]]] = []
+        def player_bars(army: int, totals: Totals) -> list[Bar]:
+            data = replay.army[army]
+            return bars(str(data["PlayerName"]), army_color(data), totals)
+
+        rows: Rows = []
         for team, players in groups:
             if rows:
                 rows.append(("", []))
             rows.extend(
-                (str(replay.army[army]["PlayerName"]), bar(army, totals))
+                (str(replay.army[army]["PlayerName"]), player_bars(army, totals))
                 for army, totals in players
             )
         reference = 1.0 if column is TRADE else None
         self.players_chart.show_bars(f"{column.title} by player", rows, column.text, reference)
 
         self.teams_chart.plot.setVisible(len(groups) > 1)
-        team_rows: list[tuple[str, list[tuple[float, str]]]] = []
+        team_rows: Rows = []
         for team, players in groups:
             if column.stacked:
-                bars = [segment for army, totals in players for segment in bar(army, totals)]
+                shares = [bar for army, totals in players for bar in player_bars(army, totals)]
             else:
-                value = column.value(team_totals([totals for _, totals in players]))
-                bars = [] if value is None else [(value, PlotColors.from_theme().palette[0])]
-            team_rows.append((team, bars))
+                totals = team_totals([totals for _, totals in players])
+                shares = bars(team, PlotColors.from_theme().palette[0], totals)
+            team_rows.append((team, shares))
         title = "players' shares" if column.stacked else "team value"
         self.teams_chart.show_bars(
             f"{column.title} by team, {title}", team_rows, column.text, reference,

@@ -19,7 +19,9 @@ from src.replays.replaydetails.playerfilter import color_icon
 from src.replays.replaydetails.replayreader import ReplayParser
 from src.replays.replaydetails.tabs.buildorder import unit_label
 from src.replays.replaydetails.tabs.gamestats_types import PlayerGameStats
+from src.replays.replaydetails.tabs.gamesummary import Bar
 from src.replays.replaydetails.tabs.gamesummary import BarChart
+from src.replays.replaydetails.tabs.gamesummary import Rows
 from src.replays.replaydetails.tabs.gamesummary import Teams
 from src.replays.replaydetails.tabs.gamesummary import highlight_row
 from src.replays.replaydetails.tabs.gamesummary import short
@@ -66,6 +68,8 @@ class CategoryCharts(QWidget):
         self.charts = {measure: BarChart() for measure in MEASURES}
         for index, chart in enumerate(self.charts.values()):
             layout.addWidget(chart.plot, 4 if index else 5)
+            if index:
+                chart.plot.setXLink(self.charts["built"].plot)
 
         panel = QWidget()
         panel.setObjectName("overview_widget")
@@ -101,14 +105,15 @@ class CategoryCharts(QWidget):
             default=0,
         )
         for index, (measure, teams) in enumerate(values.items()):
-            rows: list[tuple[str, list[tuple[float, str]]]] = []
+            rows: Rows = []
             for _, players in teams:
                 if rows:
                     rows.append(("", []))
                 for army, value in players:
                     data = self.replay.army[army]
-                    name = "" if index else str(data["PlayerName"])
-                    rows.append((name, [(value, army_color(data))]))
+                    name = str(data["PlayerName"])
+                    bar = Bar(value, army_color(data), f"{name}: {value:,.0f}")
+                    rows.append(("" if index else name, [bar]))
             totals = ", ".join(
                 f"{team}: {short(sum(value for _, value in players))}"
                 for team, players in teams if team
