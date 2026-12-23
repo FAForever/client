@@ -93,17 +93,13 @@ class Column(NamedTuple):
 
 
 TRADE = Column(
-    "Trade",
-    "Mass of the enemy units killed for each mass of own units lost. "
-    "Above 1 the player killed more than they lost.",
+    "Trade", "Mass killed / mass lost",
     lambda t: share(t.mass_killed, t.mass_lost), lambda value: f"{value:.2f}",
     lambda t: f"{t.mass_killed:,.0f} mass killed, {t.mass_lost:,.0f} mass lost",
     stacked=False,
 )
 OUT_AT = Column(
-    "Out at",
-    "When the player's stats stopped being updated, because they were defeated or left. "
-    "It can be up to a minute after they left. Empty for players in the game until its end.",
+    "Out at", "When defeated or left, up to a minute late",
     lambda t: t.out_at, lambda tick: seconds_to_human(int(tick) // 10),
     lambda t: "" if t.out_at is None else f"tick {t.out_at}",
     stacked=False,
@@ -111,39 +107,39 @@ OUT_AT = Column(
 
 COLUMNS = (
     Column(
-        "Score", "The score the game gave the player.",
+        "Score", "",
         lambda t: t.score, short, lambda t: f"{t.score:,.0f}",
     ),
     Column(
-        "Mass collected", "Mass produced and reclaimed.",
+        "Mass collected", "Produced and reclaimed",
         lambda t: t.mass_in, short, lambda t: f"{t.mass_in:,.0f} mass",
     ),
     Column(
-        "Reclaim", "Share of the collected mass that was reclaimed.",
+        "Reclaim", "Share of collected mass",
         lambda t: share(t.mass_reclaimed, t.mass_in), percent,
         lambda t: f"{t.mass_reclaimed:,.0f} of {t.mass_in:,.0f} mass reclaimed",
         stacked=False,
     ),
     Column(
-        "Mass spent", "Mass the player spent.",
+        "Mass spent", "",
         lambda t: t.mass_out, short, lambda t: f"{t.mass_out:,.0f} mass",
     ),
     Column(
-        "Energy wasted", "Share of the collected energy that the game counts as wasted.",
+        "Energy wasted", "Share of collected energy",
         lambda t: share(t.energy_wasted, t.energy_in), percent,
         lambda t: f"{t.energy_wasted:,.0f} of {t.energy_in:,.0f} energy wasted",
         stacked=False,
     ),
     Column(
-        "Built", "Units and structures built.",
+        "Built", "Including structures",
         lambda t: t.built, short, lambda t: f"{t.built:,.0f} built",
     ),
     Column(
-        "Lost", "Units and structures lost.",
+        "Lost", "Including structures",
         lambda t: t.lost, short, lambda t: f"{t.lost:,.0f} lost",
     ),
     Column(
-        "Killed", "Enemy units and structures killed.",
+        "Killed", "Including structures",
         lambda t: t.killed, short, lambda t: f"{t.killed:,.0f} killed",
     ),
     TRADE,

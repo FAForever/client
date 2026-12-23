@@ -47,9 +47,7 @@ class PlotsUI:
         summary_layout = QVBoxLayout(summary_tab)
         summary_layout.setContentsMargins(0, 6, 0, 0)
         note = QLabel(
-            "Figures are taken from the summary the game writes at its end. Players are sorted "
-            "within their team by the clicked column, and the team total is shown under them. "
-            "The same order is used in the charts.",
+            "Recorded at the end of the game. Click a column to sort players within their team.",
         )
         note.setWordWrap(True)
         summary_layout.addWidget(note)
