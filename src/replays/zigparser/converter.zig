@@ -44,6 +44,9 @@ pub fn py_simple(comptime T: type, value: T) [*c]py.PyObject {
 }
 
 pub fn convert_object(some_obj: anytype) [*c]py.PyObject {
+    if (@TypeOf(some_obj) == structs.BlueprintStats) {
+        return convert_hashmap(some_obj.units.map);
+    }
     switch (@typeInfo(@TypeOf(some_obj))) {
         .@"struct" => {
             const dict = py.PyDict_New();
@@ -88,7 +91,7 @@ pub fn convert_hashmap(hashmap: anytype) [*c]py.PyObject {
                 value = convert_lua_value(pair.value_ptr.*);
             },
             else => {
-                value = py_simple(V, pair.value_ptr.*);
+                value = convert_object(pair.value_ptr.*);
             },
         }
         _ = py.PyDict_SetItem(dict, key, value);

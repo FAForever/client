@@ -148,6 +148,31 @@ COLUMNS = (
 CHARTED = tuple(column for column in COLUMNS if column is not OUT_AT)
 
 
+type Teams[T] = list[tuple[str, list[tuple[int, T]]]]
+
+
+def stats_by_team(replay: ReplayParser, stats: list[PlayerGameStats]) -> Teams[PlayerGameStats]:
+    armies = {str(data["PlayerName"]): army for army, data in replay.army.items()}
+    by_army = {armies[player["name"]]: player for player in stats if player["name"] in armies}
+    teams = [
+        [(army, by_army[army]) for army in team if army in by_army]
+        for team in replay.teams.values()
+    ]
+    if any(len(team) > 1 for team in teams):
+        return [(f"Team {index + 1}", team) for index, team in enumerate(filter(None, teams))]
+    return [("", [player for team in teams for player in team])]
+
+
+def highlight_row(table: QTableWidget, row: int) -> None:
+    color = QColor(PlotColors.from_theme().axis)
+    for column in range(table.columnCount()):
+        if (item := table.item(row, column)) is not None:
+            font = item.font()
+            font.setBold(True)
+            item.setFont(font)
+            item.setBackground(color)
+
+
 class SummaryTable(QTableWidget):
     column_clicked = pyqtSignal(int)
 
@@ -169,26 +194,19 @@ class SummaryTable(QTableWidget):
         header.setSortIndicatorShown(True)
         header.setSortIndicator(-1, Qt.SortOrder.DescendingOrder)
         header.sectionClicked.connect(self.on_header_clicked)
-        self.total_color = QColor(PlotColors.from_theme().axis)
 
         self.replay = ReplayParser()
-        self.teams: list[list[tuple[int, Totals]]] = []
+        self.teams: Teams[Totals] = []
         self.sort_column: int | None = None
         self.descending = True
 
     def set_stats(self, replay: ReplayParser, stats: list[PlayerGameStats]) -> None:
         self.replay = replay
         end = max((player["general"]["lastupdatetick"] for player in stats), default=0)
-        armies = {str(data["PlayerName"]): army for army, data in replay.army.items()}
-        by_army = {
-            armies[player["name"]]: player_totals(player, end)
-            for player in stats if player["name"] in armies
-        }
-        teams = [
-            [(army, by_army[army]) for army in team if army in by_army]
-            for team in replay.teams.values()
+        self.teams = [
+            (team, [(army, player_totals(player, end)) for army, player in players])
+            for team, players in stats_by_team(replay, stats)
         ]
-        self.teams = [team for team in teams if team]
         self.sort_column = None
         self.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.DescendingOrder)
         self.refill()
@@ -216,19 +234,13 @@ class SummaryTable(QTableWidget):
         present.sort(key=lambda player: column.value(player[1]) or 0, reverse=self.descending)
         return present + missing
 
-    def groups(self) -> list[tuple[str, list[tuple[int, Totals]]]]:
-        if any(len(team) > 1 for team in self.teams):
-            return [
-                (f"Team {index + 1}", self.sorted_players(team))
-                for index, team in enumerate(self.teams)
-            ]
-        return [("", self.sorted_players([player for team in self.teams for player in team]))]
+    def groups(self) -> Teams[Totals]:
+        return [(team, self.sorted_players(players)) for team, players in self.teams]
 
     def refill(self) -> None:
         groups = self.groups()
-        with_totals = len(groups) > 1
         self.clearContents()
-        self.setRowCount(sum(len(players) + with_totals for _, players in groups))
+        self.setRowCount(sum(len(players) + bool(team) for team, players in groups))
         row = 0
         for team, players in groups:
             for army, totals in players:
@@ -236,15 +248,10 @@ class SummaryTable(QTableWidget):
                 name.setIcon(color_icon(self.replay, army))
                 self.fill_row(row, name, totals)
                 row += 1
-            if with_totals:
+            if team:
                 label = QTableWidgetItem(team)
                 self.fill_row(row, label, team_totals([totals for _, totals in players]))
-                for column in range(self.columnCount()):
-                    if (item := self.item(row, column)) is not None:
-                        font = item.font()
-                        font.setBold(True)
-                        item.setFont(font)
-                        item.setBackground(self.total_color)
+                highlight_row(self, row)
                 row += 1
 
     def fill_row(self, row: int, name: QTableWidgetItem, totals: Totals) -> None:
@@ -276,12 +283,12 @@ class BarChart:
         rows: list[tuple[str, list[tuple[float, str]]]],
         text: Callable[[float], str],
         reference: float | None = None,
+        longest: float = 0,
     ) -> None:
         plot = self.plot
         plot.clear()
         self.text = text
         starts, positions, widths, brushes = [], [], [], []
-        longest = 0.0
         for y, (_, bars) in enumerate(rows):
             end = 0.0
             for value, color in bars:

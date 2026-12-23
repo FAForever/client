@@ -209,8 +209,29 @@ pub const ParseError = error{
     NoSpaceLeft,
 };
 
+pub const BlueprintStat = struct {
+    built: u32,
+    lost: u32,
+    kills: u32,
+    lowest_health: ?f64 = null,
+};
+
+pub const BlueprintStats = struct {
+    const Map = std.json.ArrayHashMap(BlueprintStat);
+
+    units: Map = .{},
+
+    pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) !BlueprintStats {
+        // an empty Lua table is written as a list
+        if (try source.peekNextTokenType() == .array_begin) {
+            try source.skipValue();
+            return .{};
+        }
+        return .{ .units = try Map.jsonParse(allocator, source, options) };
+    }
+};
+
 pub const PlayerGameStats = struct {
-    defeated: ?f32 = null,
     type: []const u8,
     name: []const u8,
     faction: u8,
@@ -255,6 +276,7 @@ pub const PlayerGameStats = struct {
             excess: f64,
         },
     },
+    blueprints: BlueprintStats = .{},
 
     pub const GeneralStatsMetric = struct {
         mass: f64,

@@ -480,6 +480,10 @@ class ReplayParser(QObject):
                 self.game_stats = json.loads(lua["Message"][46:-2])
             except json.JSONDecodeError as e:
                 logger.exception("Error while parsing game stats: %s, lua: %s", e, lua)
+                return
+            for player in self.game_stats["stats"]:
+                # an empty Lua table is written as a list
+                player["blueprints"] = player.get("blueprints") or {}
 
     def append_game_result(self, data: str) -> None:
         position, sep, rest = data.partition(",")

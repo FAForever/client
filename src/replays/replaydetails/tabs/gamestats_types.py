@@ -1,4 +1,5 @@
 from typing import Literal
+from typing import NotRequired
 from typing import TypedDict
 
 
@@ -14,6 +15,10 @@ class UnitStat(TypedDict):
     kills: int
 
 
+class BlueprintStat(UnitStat):
+    lowest_health: NotRequired[float | None]
+
+
 class GeneralStats(TypedDict):
     lastupdatetick: int
     score: int
@@ -25,13 +30,13 @@ class GeneralStats(TypedDict):
 
 
 class PlayerGameStats(TypedDict):
-    defeated: int | None
     type: str
     name: str
     faction: int
     general: GeneralStats
     units: dict[str, UnitStat]
     resources: dict[str, dict[str, float]]
+    blueprints: dict[str, BlueprintStat]
 
 
 type GameStats = dict[Literal["stats"], list[PlayerGameStats] | tuple[PlayerGameStats, ...]]
