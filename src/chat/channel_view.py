@@ -631,6 +631,10 @@ class ChattersView:
         widget.set_chatter_model(self.model)
         widget.set_chatter_event_filter(self.event_filter)
         widget.chatter_list_resized.connect(self._at_chatter_list_resized)
+        chatters = model.sourceModel()
+        chatters.loading_changed.connect(widget.set_chatters_loading)
+        chatters.set_held(controller.busy)
+        controller.busy_changed.connect(chatters.set_held)
         view_parameters.updated.connect(self._at_view_parameters_updated)
         self.event_filter.double_clicked.connect(
             self._double_click_handler.handle,

@@ -310,6 +310,9 @@ class ChannelWidget(QObject):
         self.nick_list.setModel(model)
         model.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
 
+    def set_chatters_loading(self, loading: bool) -> None:
+        self.nick_list.set_loading(loading)
+
     def set_chatter_event_filter(self, event_filter):
         self.nick_list.viewport().installEventFilter(event_filter)
 

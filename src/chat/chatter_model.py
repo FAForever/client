@@ -1,3 +1,4 @@
+import time
 from bisect import bisect_left
 from collections.abc import Callable
 from collections.abc import Hashable
@@ -57,6 +58,9 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
     """
 
     MAX_SINGLE_INSERTS = 100
+    BUILD_BUDGET = 0.015
+
+    loading_changed = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -72,6 +76,9 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
         self._groups: dict[ChatterGroupKey, ChatterGroupItem] = {}
 
         self._pending: dict[Hashable, ChannelChatter] = {}
+        self._staged: set[ChatterModelItem] = set()
+        self._loading = False
+        self._held = False
         self._pending_timer = QTimer(self)
         self._pending_timer.setSingleShot(True)
         self._pending_timer.timeout.connect(self._add_pending)
@@ -87,16 +94,39 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
         return cls(channel, builder, sorter)
 
     def add_chatter(self, chatter: ChannelChatter) -> None:
-        self._pending[chatter.id_key] = chatter
+        self._pending[id(chatter)] = chatter
         self._pending_timer.start()
 
+    def set_held(self, held: bool) -> None:
+        self._held = held
+        if not held and (self._pending or self._staged):
+            self._pending_timer.start()
+
+    def _set_loading(self, value: bool) -> None:
+        if self._loading != value:
+            self._loading = value
+            self.loading_changed.emit(value)
+
     def _add_pending(self) -> None:
-        pending, self._pending = self._pending, {}
-        self._add_items(pending.values())
+        deadline = time.perf_counter() + self.BUILD_BUDGET
+        while self._pending and time.perf_counter() < deadline:
+            _, cc = self._pending.popitem()
+            self._staged.add(self._build_item(cc))
+        if self._pending:
+            self._set_loading(True)
+            self._pending_timer.start()
+            return
+        if self._held:
+            if self._staged:
+                self._set_loading(True)
+            return
+        staged, self._staged = self._staged, set()
+        self._insert_items(staged)
+        self._set_loading(False)
 
     def remove_chatter(self, chatter: ChannelChatter) -> None:
-        if self._pending.pop(chatter.id_key, None) is None:
-            self._remove_item(chatter.id_key)
+        if self._pending.pop(id(chatter), None) is None:
+            self._remove_item(id(chatter))
 
     def clear_chatters(self) -> None:
         self._pending.clear()
@@ -109,6 +139,9 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
 
     def _row(self, item: ChatterListItem) -> int:
         return bisect_left(self._itemlist, self._keys[item], key=self._keys.__getitem__)
+
+    def item_at(self, row: int) -> ChatterListItem:
+        return self._itemlist[row]
 
     def group_of(self, item: ChatterModelItem) -> ChatterGroup | None:
         gkey = self._keys[item].group_key
@@ -139,17 +172,23 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
         index = self.index(self._row(header), 0)
         self.dataChanged.emit(index, index)
 
+    def _build_item(self, cc: ChannelChatter) -> ChatterModelItem:
+        assert id(cc) not in self._items
+        item = self._item_builder(cc)
+        item.updated.connect(self._at_item_updated)
+        self._items[id(cc)] = item
+        self._keys[item] = self._sorter.key(item)
+        return item
+
     def _add_items(self, chatters: Iterable[ChannelChatter]) -> None:
+        self._insert_items([self._build_item(cc) for cc in chatters])
+
+    def _insert_items(self, items: Iterable[ChatterModelItem]) -> None:
         new: list[ChatterListItem] = []
         headers: set[ChatterGroupItem] = set()
-        for cc in chatters:
-            assert cc.id_key not in self._items
-            item = self._item_builder(cc)
-            item.updated.connect(self._at_item_updated)
-            self._items[cc.id_key] = item
-            key = self._keys[item] = self._sorter.key(item)
+        for item in items:
             new.append(item)
-            if (header := self._join_group(key)) is not None:
+            if (header := self._join_group(self._keys[item])) is not None:
                 headers.add(header)
                 if header.count == 1:
                     new.append(header)
@@ -179,10 +218,18 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
     def _remove_item(self, id_: Hashable) -> None:
         item = self._items.pop(id_)
         item.updated.disconnect(self._at_item_updated)
+        if item in self._staged:
+            self._staged.remove(item)
+            del self._keys[item]
+            return
         self._take_row(self._row(item))
         self._leave_group(self._keys.pop(item))
 
     def _clear_items(self) -> None:
+        for item in self._staged:
+            item.updated.disconnect(self._at_item_updated)
+        self._items = {k: v for k, v in self._items.items() if v not in self._staged}
+        self._staged.clear()
         if self._itemlist:
             super()._clear_items()
         self._keys.clear()
@@ -190,6 +237,9 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
 
     def _at_item_updated(self, item: ChatterModelItem) -> None:
         if item not in self._keys:
+            return
+        if item in self._staged:
+            self._keys[item] = self._sorter.key(item)
             return
         row = self._row(item)
         old_key = self._keys[item]
@@ -217,6 +267,7 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
             self.dataChanged.emit(index, index)
 
     def _resort(self) -> None:
+        self._staged.clear()
         self.beginResetModel()
         self._keys.clear()
         self._groups.clear()
@@ -265,6 +316,9 @@ class ChatterGroupKey(NamedTuple):
         return ChatterSortKey(self.away, self.rank, "", "")
 
 
+AWAY_GROUP_KEY = ChatterGroupKey(away=True, rank=min(ChatterRank))
+
+
 class ChatterSortKey(NamedTuple):
     away: bool
     rank: ChatterRank
@@ -276,7 +330,7 @@ class ChatterSortKey(NamedTuple):
         if self.rank == ChatterRank.ME:
             return None
         if self.away:
-            return ChatterGroupKey(away=True, rank=min(ChatterRank))
+            return AWAY_GROUP_KEY
         return ChatterGroupKey(away=False, rank=self.rank)
 
 
@@ -365,10 +419,9 @@ class ChatterFilterModel(QSortFilterProxyModel):
 
     def filterAcceptsRow(self, row: int, parent: QtCore.QModelIndex) -> bool:
         source = self.sourceModel()
-        index = source.index(row, 0, parent)
-        if not index.isValid():
+        if parent.isValid() or row >= source.rowCount():
             return False
-        data = source.data(index, Qt.ItemDataRole.DisplayRole)
+        data = source.item_at(row)
         regex = self.filterRegularExpression()
         if isinstance(data, ChatterGroupItem):
             return not regex.pattern()
