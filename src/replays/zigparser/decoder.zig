@@ -17,8 +17,8 @@ pub fn decode_base64(encoded: []u8, allocator: Allocator) ![]u8 {
 }
 
 pub fn decode_zstd(encoded: []u8, allocator: Allocator) ![]u8 {
-    const window_len = std.compress.zstd.default_window_len;
-    const window_buffer = try allocator.alloc(u8, window_len);
+    const zstd = std.compress.zstd;
+    const window_buffer = try allocator.alloc(u8, zstd.default_window_len + zstd.block_size_max);
     defer allocator.free(window_buffer);
 
     var reader = std.Io.Reader.fixed(encoded);

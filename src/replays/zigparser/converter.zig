@@ -5,16 +5,30 @@ const decoder = @import("decoder.zig");
 const parser = @import("parser.zig");
 const structs = @import("structs.zig");
 
+fn legacy_codepage(str: []const u8) [*c]const u8 {
+    for (str) |c| {
+        if (c >= 0x80 and c < 0xC0 and c != 0xA8 and c != 0xB8) return "cp1252";
+    }
+    return "cp1251";
+}
+
 pub fn py_simple(comptime T: type, value: T) [*c]py.PyObject {
     switch (T) {
         u8, u16, u32, usize => {
             return py.Py_BuildValue("i", value);
         },
         []const u8 => {
-            return py.Py_BuildValue("s#", value.ptr, value.len);
+            const len: isize = @intCast(value.len);
+            if (std.unicode.utf8ValidateSlice(value)) {
+                return py.PyUnicode_FromStringAndSize(value.ptr, len);
+            }
+            return py.PyUnicode_Decode(value.ptr, len, legacy_codepage(value), "replace");
         },
         f32, f64 => {
             return py.Py_BuildValue("f", value);
+        },
+        bool => {
+            return py.PyBool_FromLong(@intFromBool(value));
         },
         ?f32, ?f64 => {
             if (value) |not_null| {
@@ -30,6 +44,9 @@ pub fn py_simple(comptime T: type, value: T) [*c]py.PyObject {
 }
 
 pub fn convert_object(some_obj: anytype) [*c]py.PyObject {
+    if (@TypeOf(some_obj) == structs.BlueprintStats) {
+        return convert_hashmap(some_obj.units.map);
+    }
     switch (@typeInfo(@TypeOf(some_obj))) {
         .@"struct" => {
             const dict = py.PyDict_New();
@@ -42,7 +59,7 @@ pub fn convert_object(some_obj: anytype) [*c]py.PyObject {
             return dict;
         },
         .pointer => |ptr| {
-            if (@typeInfo(ptr.child) == .@"struct") {
+            if (@typeInfo(ptr.child) == .@"struct" or ptr.child == f32) {
                 const size: isize = @intCast(some_obj.len);
                 const tuple = py.PyTuple_New(size);
                 for (0.., some_obj) |i, obj| {
@@ -74,7 +91,7 @@ pub fn convert_hashmap(hashmap: anytype) [*c]py.PyObject {
                 value = convert_lua_value(pair.value_ptr.*);
             },
             else => {
-                value = py_simple(V, pair.value_ptr.*);
+                value = convert_object(pair.value_ptr.*);
             },
         }
         _ = py.PyDict_SetItem(dict, key, value);
@@ -89,12 +106,13 @@ pub fn convert_points(replay_parser: parser.Parser) [*c]py.PyObject {
     const my_list = py.PyList_New(size);
     for (0.., replay_parser.body_data.points.items) |i, item| {
         const tuple = py.Py_BuildValue(
-            "(iffii)",
+            "(iffiii)",
             item.tick,
             item.x,
             item.y,
             item.cmd_type,
             item.source,
+            item.roles,
         );
         _ = py.PyList_SetItem(my_list, @as(isize, @intCast(i)), tuple);
     }
@@ -112,21 +130,6 @@ pub fn _convert_lua_table_key(table_key: structs.TableKey) [*c]py.PyObject {
     }
 }
 
-pub fn _convert_lua_table_value(table_value: structs.LuaValue) [*c]py.PyObject {
-    switch (table_value) {
-        .string => |str| {
-            if (std.unicode.utf8ValidateSlice(str)) {
-                return py_simple([]const u8, str);
-            } else {
-                return py_simple([]const u8, "non-utf8 nonsense");
-            }
-        },
-        else => |val| {
-            return convert_lua_value(val);
-        },
-    }
-}
-
 pub fn convert_lua_value(lua_value: structs.LuaValue) [*c]py.PyObject {
     switch (lua_value) {
         .table => |table| {
@@ -135,7 +138,7 @@ pub fn convert_lua_value(lua_value: structs.LuaValue) [*c]py.PyObject {
             var iterator = table.iterator();
             while (iterator.next()) |pair| {
                 const key = _convert_lua_table_key(pair.key_ptr.*);
-                const value = _convert_lua_table_value(pair.value_ptr.*);
+                const value = convert_lua_value(pair.value_ptr.*);
                 _ = py.PyDict_SetItem(dict, key, value);
                 py.Py_DecRef(key);
                 py.Py_DecRef(value);
@@ -166,13 +169,15 @@ pub fn convert_commands(replay_parser: parser.Parser) [*c]py.PyObject {
         const commands_tuple = py.PyTuple_New(tuple_size);
         for (0.., commands.items) |i, item| {
             const dict = py.Py_BuildValue(
-                "{s:i,s:i,s:s}",
+                "{s:i,s:i,s:N,s:i}",
                 "tick",
                 item.tick,
                 "cmd_type",
                 item.cmd_type,
                 "blueprint",
-                item.blueprint.ptr,
+                py_simple([]const u8, item.blueprint),
+                "count",
+                item.count,
             );
             const upgrade = convert_lua_value(item.upgrades);
             _ = py.PyDict_SetItemString(dict, "upgrades", upgrade);
@@ -190,11 +195,11 @@ pub fn convert_chatlines(replay_parser: parser.Parser) [*c]py.PyObject {
     const chatlines: [*c]py.PyObject = py.PyTuple_New(size);
     for (0.., replay_parser.body_data.chatlines.items) |i, item| {
         const line = py.Py_BuildValue(
-            "(isssi)",
+            "(iNNNi)",
             item.tick,
-            item.sender.ptr,
-            item.to.ptr,
-            item.text.ptr,
+            py_simple([]const u8, item.sender),
+            py_simple([]const u8, item.to),
+            py_simple([]const u8, item.text),
             item.army_num,
         );
         _ = py.PyTuple_SetItem(chatlines, @as(isize, @intCast(i)), line);
@@ -271,6 +276,15 @@ pub fn convert_body(replay_parser: parser.Parser) [*c]py.PyObject {
         "lasttick",
         "chart_data",
         "game_stats",
+        "game_results",
+        "pings",
+        "silo_builds",
+        "reclaims",
+        "resource_gifts",
+        "unit_gifts",
+        "pauses",
+        "drawings",
+        "desyncs",
     };
     const dict_values = [_][*c]py.PyObject{
         py_simple(u32, replay_parser.body_data.ticks),
@@ -280,6 +294,15 @@ pub fn convert_body(replay_parser: parser.Parser) [*c]py.PyObject {
         convert_hashmap(replay_parser.body_data.lastticks),
         convert_chart_data(replay_parser),
         convert_gamestats(replay_parser),
+        convert_object(replay_parser.body_data.game_results.items),
+        convert_object(replay_parser.body_data.pings.items),
+        convert_object(replay_parser.body_data.silo_builds.items),
+        convert_object(replay_parser.body_data.reclaims.items),
+        convert_object(replay_parser.body_data.resource_gifts.items),
+        convert_object(replay_parser.body_data.unit_gifts.items),
+        convert_object(replay_parser.body_data.pauses.items),
+        convert_object(replay_parser.body_data.drawings.items),
+        convert_object(replay_parser.body_data.desyncs.items),
     };
     inline for (dict_keys, dict_values) |key, value| {
         _ = py.PyDict_SetItemString(dict, key, value);

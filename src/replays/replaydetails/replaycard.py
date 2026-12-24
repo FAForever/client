@@ -34,15 +34,20 @@ from src import util
 from src.config import Settings
 from src.mapGenerator.mapgenManager import MapGeneratorManager
 from src.qt.utils import center_widget_on_screen
+from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.replayreader import Replay
 from src.replays.replaydetails.replayreader import ReplayException
 from src.replays.replaydetails.replayreader import ReplayParser
+from src.replays.replaydetails.tabs.buildorder import BuildOrderTab
 from src.replays.replaydetails.tabs.charttab import ChartsTab
 from src.replays.replaydetails.tabs.chattab import ChatTab
 from src.replays.replaydetails.tabs.events_tab import EventsTab
+from src.replays.replaydetails.tabs.frontline import FrontLineTab
 from src.replays.replaydetails.tabs.gamestats import GameStatsWidget
 from src.replays.replaydetails.tabs.heatmap import Heatmap
 from src.replays.replaydetails.tabs.maintab import ReplayInfoTab
+from src.replays.replaydetails.tabs.mapplayback import MapPlaybackTab
+from src.replays.replaydetails.tabs.sharing import SharingTab
 
 
 class TabWidget(Protocol):
@@ -93,7 +98,8 @@ class ReplayDetailsCard(QtWidgets.QDialog):
     ) -> None:
         super().__init__(parent)
         window_flags = (
-            self.windowFlags()
+            self.windowFlags() & ~QtCore.Qt.WindowType.WindowType_Mask
+            | QtCore.Qt.WindowType.Window
             | QtCore.Qt.WindowType.WindowTitleHint
             | QtCore.Qt.WindowType.WindowMaximizeButtonHint
             | QtCore.Qt.WindowType.WindowCloseButtonHint
@@ -132,17 +138,27 @@ class ReplayDetailsCard(QtWidgets.QDialog):
         self.replay_info_tab = ReplayInfoTab(mapgen_manager)
         self.chat_tab = ChatTab()
         self.events_tab = EventsTab()
+        self.sharing_tab = SharingTab()
+        self.build_order_tab = BuildOrderTab()
         self.heatmap_tab = Heatmap()
+        self.front_line_tab = FrontLineTab()
+        self.map_playback_tab = MapPlaybackTab()
         self.charts_tab = ChartsTab()
         self.game_stats_tab = GameStatsWidget()
         self.replay_info_tab.map_obtained.connect(self.heatmap_tab.set_map_foreground)
+        self.replay_info_tab.map_obtained.connect(self.front_line_tab.set_map_background)
+        self.replay_info_tab.map_obtained.connect(self.map_playback_tab.set_map_background)
 
         self.replayTabs = QtWidgets.QTabWidget()
         self.replayTabs.setEnabled(False)
         self.replayTabs.addTab(self.replay_info_tab, "Info")
         self.replayTabs.addTab(self.chat_tab, "Chat")
         self.replayTabs.addTab(self.events_tab, "Events")
+        self.replayTabs.addTab(self.sharing_tab, "Sharing")
+        self.replayTabs.addTab(self.build_order_tab, "Build Order")
         self.replayTabs.addTab(self.heatmap_tab, "Heatmap")
+        self.replayTabs.addTab(self.front_line_tab, "Front Line")
+        self.replayTabs.addTab(self.map_playback_tab, "Map Playback")
         self.replayTabs.addTab(self.charts_tab, "Graph")
         self.replayTabs.addTab(self.game_stats_tab, "Game Stats")
 
@@ -156,6 +172,14 @@ class ReplayDetailsCard(QtWidgets.QDialog):
         with open(db_path) as file:
             self.unitsdb = json.loads(file.read())
 
+        self.desync_warning = QtWidgets.QLabel()
+        self.desync_warning.setWordWrap(True)
+        self.desync_warning.setStyleSheet(
+            "background: rgb(32, 32, 37); color: orange; padding: 6px;",
+        )
+        self.desync_warning.hide()
+
+        self._layout.addWidget(self.desync_warning)
         self._layout.addWidget(self.replayTabs)
         self._layout.addWidget(self.statusBar)
         self._layout.setMenuBar(menubar)
@@ -193,8 +217,33 @@ class ReplayDetailsCard(QtWidgets.QDialog):
         widget = cast(TabWidget, self.replayTabs.widget(index))
         widget.initialize(self.loader.replay)
 
+    def show_desync_warning(self, replay: ReplayParser) -> None:
+        self.desync_warning.setVisible(bool(replay.desyncs))
+        if not replay.desyncs:
+            return
+        games = [
+            (
+                replay.players.get(desync["source"], "Unknown"),
+                seconds_to_human(desync["tick"] // 10),
+            )
+            for desync in replay.desyncs
+        ]
+        if len(games) == 1:
+            (name, time), = games
+            who = f"{name}'s game stopped matching the other players' games at {time}"
+        else:
+            listed = ", ".join(f"{name} (at {time})" for name, time in games)
+            sources = {desync["source"] for desync in replay.desyncs}
+            others = "each other" if sources >= set(replay.players) else "the other players' games"
+            who = f"the games of {listed} stopped matching {others}"
+        self.desync_warning.setText(
+            f"Desync: {who}. What happened in a desynced game afterwards differed from what the "
+            "other players saw, but orders are still shown as they were given.",
+        )
+
     def show_replay_exception_msg(self, msg: str) -> None:
         self.statusBar.showMessage("")
+        self.desync_warning.hide()
         msg = f"Can't parse this replay.<br/><br/>Error message:<br/><b>{msg}</b>"
         QtWidgets.QMessageBox.warning(self, "Error", msg)
 
@@ -289,6 +338,7 @@ class ReplayDetailsCard(QtWidgets.QDialog):
     @QtCore.pyqtSlot(int)
     def populatePages(self, ms: int) -> None:
         self.statusBar.showMessage(f"Download: {self.download_time} ms; Parse: {ms} ms")
+        self.show_desync_warning(self.loader.replay)
         self.replayTabs.setEnabled(True)
         self.tab_history.clear()
         self.on_tab_changed(0)

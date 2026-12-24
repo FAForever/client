@@ -28,8 +28,11 @@ import re
 from collections import Counter
 from collections import defaultdict
 from collections.abc import Generator
+from collections.abc import Iterable
 from datetime import datetime
 from functools import cached_property
+from itertools import groupby
+from operator import itemgetter
 from typing import Any
 from typing import NamedTuple
 from typing import cast
@@ -47,14 +50,28 @@ from src.fa.replay import uncompress
 from src.mapGenerator.mapgenUtils import isGeneratedMap
 from src.replays.replaydetails.chatnotifiers import ACU_UPGRADE_NOTIFIERS
 from src.replays.replaydetails.helpers import seconds_to_human
+from src.replays.replaydetails.replayformat import ENTITY_SERIAL_MASK
 from src.replays.replaydetails.replayformat import LUA_TYPE
 from src.replays.replaydetails.replayformat import STITARGET
 from src.replays.replaydetails.replayformat import ECmdStreamOp
+from src.replays.replaydetails.replayformat import EntityFamily
 from src.replays.replaydetails.replayformat import EUnitCommandType
+from src.replays.replaydetails.replayformat import UnitRole
+from src.replays.replaydetails.replayformat import entity_family
 from src.replays.replaydetails.tabs.gamestats_types import GameStats
+from src.replays.replaydetails.types import Desync
+from src.replays.replaydetails.types import Drawing
+from src.replays.replaydetails.types import GameResult
+from src.replays.replaydetails.types import OrderPoint
 from src.replays.replaydetails.types import ParsedReplay
+from src.replays.replaydetails.types import PauseRequest
+from src.replays.replaydetails.types import Ping
+from src.replays.replaydetails.types import Reclaim
+from src.replays.replaydetails.types import ResourceGift
+from src.replays.replaydetails.types import SiloBuild
+from src.replays.replaydetails.types import UnitGift
 from src.replays.replaydetails.types import _ConvertedCommands
-from src.replays.replaydetails.utils import PLAYER_COLORS
+from src.replays.replaydetails.utils import army_color
 from src.util import COMMON_DIR
 from src.util import THEME
 
@@ -65,6 +82,32 @@ try:
 except ImportError:
     logger.warning("Zig replay parser not found")
     parse_replaydata = None
+
+
+# a check is failed by a source whose digest differs from the most common across sources,
+# on a tie every source fails unless one of them has failed already
+def find_desyncs(checksums: Iterable[tuple[int, int, bytes]]) -> list[Desync]:
+    failing_since: dict[int, int | None] = {}
+    for tick, group in groupby(sorted(checksums, key=itemgetter(0)), key=itemgetter(0)):
+        checks = list(group)
+        if len(checks) < 2:
+            continue
+        counts = Counter(digest for _, _, digest in checks).most_common(2)
+        if len(counts) > 1 and counts[0][1] == counts[1][1]:
+            if all(failing_since.get(source) is None for _, source, _ in checks):
+                failing_since.update((source, tick) for _, source, _ in checks)
+            continue
+        majority = counts[0][0]
+        for _, source, digest in checks:
+            if digest == majority:
+                failing_since[source] = None
+            elif failing_since.get(source) is None:
+                failing_since[source] = tick
+    return [
+        {"tick": tick, "source": source}
+        for source, tick in sorted(failing_since.items())
+        if tick is not None
+    ]
 
 
 def qdata_stream(body: bytes) -> QDataStream:
@@ -116,7 +159,8 @@ class ReplayParser(QObject):
         self.lasttick: dict[int, int] = {}
         self.last_activity: dict[int, int] = {}
         self.army = {}
-        self.pts: list[tuple[int, float, float, int, int]] = []
+        self.army_positions: dict[int, int] = {}
+        self.pts: list[OrderPoint] = []
 
         self.CPM = Counter()
         self.chatLine: list[tuple[int, str, str, str, int]] = []
@@ -127,6 +171,15 @@ class ReplayParser(QObject):
         self.cpmChart: dict[int, list[int]] = defaultdict(list)
         self.commands: defaultdict[int, list[_ConvertedCommands]] = defaultdict(list)
         self.game_stats: GameStats = {}
+        self.game_results: list[GameResult] = []
+        self.pings: list[Ping] = []
+        self.silo_builds: list[SiloBuild] = []
+        self.reclaims: list[Reclaim] = []
+        self.resource_gifts: list[ResourceGift] = []
+        self.unit_gifts: list[UnitGift] = []
+        self.pauses: list[PauseRequest] = []
+        self.drawings: list[Drawing] = []
+        self.desyncs: list[Desync] = []
 
     def set_file(self, file: str) -> None:
         self.filename = file
@@ -143,15 +196,16 @@ class ReplayParser(QObject):
 
     def return_next_string(self) -> str:
         buf = b""
-        while (c := self.binary.readRawData(1)) != b"\0":
+        while (c := self.binary.readRawData(1)) and c != b"\0":
             buf += c
         try:
             return buf.decode("utf-8")
         except UnicodeDecodeError:
-            return buf.decode("cp1251")
+            cyrillic = all(c >= 0xC0 or c in (0xA8, 0xB8) for c in buf if c >= 0x80)
+            return buf.decode("cp1251" if cyrillic else "cp1252", errors="replace")
 
     def read_until_null(self):
-        while self.binary.readRawData(1) != b"\0":
+        while self.binary.readRawData(1) not in (b"\0", b""):
             continue
 
     def parse_lua(self, lua_type: int | None = None) -> Any:
@@ -215,9 +269,12 @@ class ReplayParser(QObject):
             player_source = self.binary.readUInt8()
             if player_source == 255 and not player_data["Civilian"]:
                 self.army[ai_army_num] = player_data
+                self.army_positions[i] = ai_army_num
                 ai_army_num += 1
             else:
                 self.army[player_source] = player_data
+                if player_source != 255:
+                    self.army_positions[i] = player_source
 
             if player_source != 255:
                 self.binary.skipRawData(1)
@@ -227,16 +284,30 @@ class ReplayParser(QObject):
         device = self.binary.device()
         assert device is not None
 
-        prev_tick = -1
-        prev_digest = None
-        prev_command_type = -1
-        prev_command_tick = -1
+        checksums: list[tuple[int, int, bytes]] = []
+        prev_orders: dict[int, tuple[int, int]] = {}
+        latest_commands: dict[tuple[int, int], _ConvertedCommands] = {}
+        # units of every order, to tell the roles of ordered units once the game is parsed
+        unit_groups: list[list[int]] = []
+        latest_groups: dict[tuple[int, int], int] = {}
+        unit_roles: dict[int, UnitRole] = {}
+        points: list[tuple[int, float, float, int, int]] = []
+        point_groups: list[int | None] = []
+        rally_group = -1
 
         move_prev_command = EUnitCommandType.MovePreviouslyIssuedCommand.value
+        role_commands = {
+            EUnitCommandType.BuildMobile.value: UnitRole.ENGINEER,
+            EUnitCommandType.BuildFactory.value: UnitRole.FACTORY,
+            EUnitCommandType.Upgrade.value: UnitRole.STRUCTURE,
+        }
 
         while not self.binary.atEnd():
             message_op = self.binary.readUInt8()
             message_len = self.binary.readUInt16()
+            # a replay cut off mid-frame
+            if message_len < 3 or message_len - 3 > device.size() - device.pos():
+                break
             match message_op:
                 case ECmdStreamOp.CMDST_Advance:
                     self.ticks += self.binary.readUInt32()
@@ -247,18 +318,24 @@ class ReplayParser(QObject):
                 case ECmdStreamOp.CMDST_CommandSourceTerminated:
                     self.lasttick[player] = self.ticks
 
+                case ECmdStreamOp.CMDST_RequestPause | ECmdStreamOp.CMDST_Resume:
+                    self.pauses.append({
+                        "tick": self.ticks,
+                        "source": player,
+                        "pause": message_op == ECmdStreamOp.CMDST_RequestPause,
+                    })
+                    self.binary.skipRawData(message_len - 3)
+
                 case ECmdStreamOp.CMDST_VerifyChecksum:
                     digest = self.binary.readRawData(16)
                     tick_num = self.binary.readUInt32()
 
-                    if tick_num == prev_tick and digest != prev_digest and not self.game_stats:
-                        raise ReplayException("DESYNC")
-
-                    prev_digest = digest
-                    prev_tick = tick_num
+                    # game stats is sort of an indicator of game end
+                    if not self.game_stats:
+                        checksums.append((tick_num, player, digest))
 
                 case ECmdStreamOp.CMDST_SetCommandTarget:
-                    self.binary.readUInt32()
+                    cmd_id = self.binary.readUInt32()
                     stitarget = self.binary.readUInt8()
 
                     if stitarget == STITARGET.NONE:
@@ -269,7 +346,8 @@ class ReplayParser(QObject):
                         (x, _, z) = (self.binary.readFloat() for _ in range(3))
                         # although it is possible to track which command was moved
                         # it's nice to be able to handle those separately
-                        self.pts.append((self.ticks, x, z, move_prev_command, player))
+                        points.append((self.ticks, x, z, move_prev_command, player))
+                        point_groups.append(latest_groups.get((player, cmd_id)))
                     else:
                         raise ReplayException("Not valid stitarget", stitarget)
 
@@ -281,29 +359,61 @@ class ReplayParser(QObject):
 
                     self.process_moderator_event(function, lua)
                     self.append_chatline(function, lua)
+                    self.append_observer_chatline(function, lua, player)
+                    self.append_drawing(function, lua, player)
+                    self.append_ping(function, lua)
 
                     callback_end = device.pos()
                     # MOST of the time it works with the default `skipRawData(readUInt32() * 4)`
                     # (default means all other faf replay parsers implement it this way)
                     # BUT there was a case with the replay 24470050, where only 3 bytes left
                     # after reading function and lua, which is not enough to read u32
-                    self.binary.skipRawData(message_len - 3 - (callback_end - callback_start))
+                    left = message_len - 3 - (callback_end - callback_start)
+                    # the callback's units, e.g. the ones given to a teammate
+                    units = 0
+                    if left >= 4:
+                        units = self.binary.readUInt32()
+                        left -= 4
+                    self.binary.skipRawData(left)
+                    self.append_team_event(function, lua, units)
+
+                case ECmdStreamOp.CMDST_ProcessInfoPair:
+                    pair = self.binary.readRawData(message_len - 3)
+                    name, value, *_ = pair[4:].split(b"\0") + [b"", b""]
+                    self.append_silo_build(int.from_bytes(pair[:4], "little"), name, value)
 
                 case ECmdStreamOp.CMDST_IssueCommand | ECmdStreamOp.CMDST_IssueFactoryCommand:
                     unitNums = self.binary.readUInt32()
-                    self.binary.skipRawData(4 * (unitNums + 2))
+                    if unitNums > (message_len - 7) // 4:
+                        break
+                    units = [self.binary.readUInt32() for _ in range(unitNums)]
+                    cmd_id = self.binary.readUInt32()
+                    self.binary.skipRawData(4)
 
                     command_type = self.binary.readUInt8()
+                    factory_command = message_op == ECmdStreamOp.CMDST_IssueFactoryCommand
+                    role = UnitRole.FACTORY if factory_command else role_commands.get(command_type)
+                    if role is not None:
+                        for unit in units:
+                            unit_roles[unit] = unit_roles.get(unit, UnitRole(0)) | role
+                    # positions of a factory's orders like this one are its rally points
+                    if factory_command:
+                        group = rally_group
+                    else:
+                        group = len(unit_groups)
+                        unit_groups.append(units)
+                    latest_groups[(player, cmd_id)] = group
                     self.binary.skipRawData(4)  # skip
                     stitarget = self.binary.readUInt8()
 
                     if stitarget == STITARGET.NONE:
                         pass
                     elif stitarget == STITARGET.Entity:
-                        self.binary.readUInt32()
+                        self.append_reclaim(command_type, self.binary.readUInt32(), player)
                     elif stitarget == STITARGET.Position:
                         (x, _, z) = (self.binary.readFloat() for _ in range(3))
-                        self.pts.append((self.ticks, x, z, command_type, player))
+                        points.append((self.ticks, x, z, command_type, player))
+                        point_groups.append(group)
 
                     self.binary.skipRawData(1)  # 0x00
                     formation = self.binary.readInt32()
@@ -312,36 +422,63 @@ class ReplayParser(QObject):
                         self.binary.readFloat()
 
                     bp = self.return_next_string()
-                    self.binary.skipRawData(12)  # 0x0 0x0 0x0 0x0
+                    self.binary.skipRawData(4)
+                    count = self.binary.readInt32()
+                    self.binary.skipRawData(4)
 
                     upgradeLua = self.parse_lua()
                     if upgradeLua:
                         self.binary.skipRawData(1)
 
-                    if self.ticks != prev_command_tick or command_type != prev_command_type:
+                    if prev_orders.get(player) != (self.ticks, command_type):
                         self.cpmChart[player].append(self.ticks)
+                    prev_orders[player] = (self.ticks, command_type)
 
-                    prev_command_tick = self.ticks
-                    prev_command_type = command_type
-
-                    self.commands[player].append({
+                    command: _ConvertedCommands = {
                         "tick": self.ticks,
                         "cmd_type": command_type,
                         "blueprint": bp,
                         "upgrades": upgradeLua,
-                    })
+                        "count": count,
+                    }
+                    self.commands[player].append(command)
+                    latest_commands[(player, cmd_id)] = command
+
+                case (
+                    ECmdStreamOp.CMDST_IncreaseCommandCount
+                    | ECmdStreamOp.CMDST_DecreaseCommandCount
+                ):
+                    cmd_id = self.binary.readUInt32()
+                    delta = self.binary.readInt32()
+                    if (changed := latest_commands.get((player, cmd_id))) is not None:
+                        increase = message_op == ECmdStreamOp.CMDST_IncreaseCommandCount
+                        changed["count"] += delta if increase else -delta
 
                 case _:
                     self.binary.skipRawData(message_len - 3)
 
+        group_roles = {rally_group: UnitRole.RALLY}
+        for index, units in enumerate(unit_groups):
+            group_roles[index] = UnitRole(0)
+            for unit in units:
+                group_roles[index] |= unit_roles.get(unit, UnitRole.ARMY)
+        self.pts = [
+            (*point, 0 if group is None else int(group_roles[group]))
+            for point, group in zip(points, point_groups)
+        ]
+        self.desyncs = find_desyncs(checksums)
         self.replayPercentage.emit(100)
 
     def process_moderator_event(self, function: str, lua: dict) -> None:
-        if (
-            function != "ModeratorEvent"
-            or "Message" not in lua
-            or not lua["Message"].startswith("GpgNetSend with command 'JsonStats'")
-        ):
+        if function != "ModeratorEvent" or "Message" not in lua:
+            return
+
+        result_prefix = "GpgNetSend with command 'GameResult' and data '"
+        if lua["Message"].startswith(result_prefix):
+            self.append_game_result(lua["Message"].removeprefix(result_prefix))
+            return
+
+        if not lua["Message"].startswith("GpgNetSend with command 'JsonStats'"):
             return
 
         if not self.game_stats:
@@ -349,6 +486,96 @@ class ReplayParser(QObject):
                 self.game_stats = json.loads(lua["Message"][46:-2])
             except json.JSONDecodeError as e:
                 logger.exception("Error while parsing game stats: %s, lua: %s", e, lua)
+                return
+            for player in self.game_stats["stats"]:
+                # an empty Lua table is written as a list
+                player["blueprints"] = player.get("blueprints") or {}
+
+    def append_game_result(self, data: str) -> None:
+        position, sep, rest = data.partition(",")
+        if not sep or not position.isdigit():
+            return
+        army = self.army_positions.get(int(position) - 1)
+        if army is None or any(result["army"] == army for result in self.game_results):
+            return
+        outcome = rest.split(",")[0].split(" ")[0]
+        self.game_results.append({"tick": self.ticks, "army": army, "result": outcome})
+
+    def append_ping(self, function: str, lua: dict) -> None:
+        if function not in ("SpawnPing", "SpawnSpecialPing"):
+            return
+        match lua:
+            case {
+                "Owner": float(owner),
+                "Type": str(kind),
+                "Location": {1.0: float(x), 3.0: float(y)},
+            } if (army := self.army_positions.get(int(owner))) is not None:
+                name = lua.get("Name")
+                self.pings.append({
+                    "tick": self.ticks,
+                    "army": army,
+                    "kind": kind,
+                    "x": x,
+                    "y": y,
+                    "text": name if isinstance(name, str) else "",
+                })
+
+    def append_silo_build(self, entity_id: int, name: bytes, value: bytes) -> None:
+        kind = {b"SiloBuildNuke": "nuke", b"SiloBuildTactical": "tactical"}.get(name)
+        if kind is None or value != b"add":
+            return
+        if (army := self.army_positions.get((entity_id >> 20) & 0xFF)) is not None:
+            self.silo_builds.append({"tick": self.ticks, "army": army, "kind": kind})
+
+    def append_reclaim(self, command_type: int, entity_id: int, source: int) -> None:
+        if (
+            command_type == EUnitCommandType.Reclaim.value
+            and entity_family(entity_id) == EntityFamily.PROP
+        ):
+            self.reclaims.append({
+                "tick": self.ticks, "source": source, "prop": entity_id & ENTITY_SERIAL_MASK,
+            })
+
+    def append_drawing(self, function: str, lua: dict, source: int) -> None:
+        # a brush stroke shared with allies, its samples are x, height and z of each point
+        if function != "SharePaintingBrushStroke" or not isinstance(lua, dict):
+            return
+        painting = lua.get("ShareablePainting")
+        samples = painting.get("Samples") if isinstance(painting, dict) else None
+        if not isinstance(samples, dict) or len(samples) % 3 != 0:
+            return
+        values = [samples.get(float(index)) for index in range(1, len(samples) + 1)]
+        if not all(isinstance(value, float) for value in values):
+            return
+        points = tuple(value for index, value in enumerate(values) if index % 3 != 1)
+        self.drawings.append({"tick": self.ticks, "source": source, "points": points})
+
+    def army_of(self, value: Any) -> int | None:
+        # callbacks number armies from 1 in the order of the replay header
+        if not isinstance(value, (int, float)) or not 1 <= value <= 256:
+            return None
+        return self.army_positions.get(int(value) - 1)
+
+    def append_team_event(self, function: str, lua: dict, units: int) -> None:
+        if not isinstance(lua, dict) or "Msg" in lua:
+            return
+        if (army := self.army_of(lua.get("From"))) is None:
+            return
+        tick = self.ticks
+        match function:
+            case "GiveResourcesToPlayer":
+                mass, energy = lua.get("Mass"), lua.get("Energy")
+                if (
+                    (to := self.army_of(lua.get("To"))) is not None and to != army
+                    and isinstance(mass, float) and isinstance(energy, float)
+                    and (mass > 0 or energy > 0)
+                ):
+                    self.resource_gifts.append({
+                        "tick": tick, "army": army, "to": to, "mass": mass, "energy": energy,
+                    })
+            case "GiveUnitsToPlayer":
+                if (to := self.army_of(lua.get("To"))) is not None and to != army and units > 0:
+                    self.unit_gifts.append({"tick": tick, "army": army, "to": to, "units": units})
 
     def append_chatline(self, function: str, lua: dict) -> None:
         if function != "GiveResourcesToPlayer" or "Msg" not in lua:
@@ -376,6 +603,18 @@ class ReplayParser(QObject):
                 lua["Msg"]["text"],
                 sender,
             ))
+
+    def append_observer_chatline(self, function: str, lua: dict, source: int) -> None:
+        # chat in observer mode, from observers and from defeated players, is only recorded this
+        # way, other chat also comes as GiveResourcesToPlayer, which older replays only have
+        if function != "SendChatMessage" or not isinstance(msg := lua.get("Msg"), dict):
+            return
+        if not msg.get("Observer") or not isinstance(text := msg.get("text"), str):
+            return
+        if (sender := self.players.get(source) or self.observers.get(source)) is None:
+            return
+        army = source if source in self.army else -1
+        self.chatLine.append((self.ticks, sender, "observers", text, army))
 
     def to_readable_date(self, timestamp: float) -> str:
         return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S")
@@ -470,9 +709,7 @@ class ReplayParser(QObject):
             )
             for id in team[1]:
                 yield "<tr>"
-                color_num = int(self.army[id]["PlayerColor"])
-                color = PLAYER_COLORS[color_num - 1]
-                yield f"<td width=40 style='background-color:{color}'></td>"
+                yield f"<td width=40 style='background-color:{army_color(self.army[id])}'></td>"
                 fac_icon = self.get_faction_img_path(self.army[id]['Faction'])
                 yield f"<td align='center'><img height=24 src=\"{fac_icon}\"/></td>"
                 if country := self.army[id].get("Country", ""):
@@ -604,17 +841,22 @@ class ReplayParser(QObject):
         self.chatLine = parsed["body"]["chatlines"]
         self.cpmChart = parsed["body"]["chart_data"]
         self.game_stats = parsed["body"]["game_stats"]
+        self.game_results = parsed["body"]["game_results"]
+        self.pings = parsed["body"]["pings"]
+        self.silo_builds = parsed["body"]["silo_builds"]
+        self.reclaims = parsed["body"]["reclaims"]
+        self.resource_gifts = parsed["body"]["resource_gifts"]
+        self.unit_gifts = parsed["body"]["unit_gifts"]
+        self.pauses = parsed["body"]["pauses"]
+        self.drawings = parsed["body"]["drawings"]
+        self.desyncs = parsed["body"]["desyncs"]
 
         return True
 
     def do_stuff(self) -> None:
         if self.binary == QDataStream():
             raise ReplayException("Invalid File Format or Data")
-        try:
-            compiled_lib_worked = self._parse_with_zig()
-        except RuntimeError:
-            raise ReplayException("DESYNC")
-        if not compiled_lib_worked:
+        if not self._parse_with_zig():
             self.parse_header()
             self.parse_ticks()
         self.post_process()

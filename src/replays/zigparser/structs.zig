@@ -93,6 +93,7 @@ pub const Command = struct {
     cmd_type: u8,
     blueprint: []const u8,
     upgrades: LuaValue,
+    count: i32,
 
     pub fn deinit(self: Self, allocator: Allocator) void {
         self.upgrades.deinit(allocator);
@@ -105,6 +106,73 @@ pub const Point = struct {
     y: f32,
     cmd_type: u8,
     source: u8,
+    roles: u8 = 0,
+};
+
+pub const GameResult = struct {
+    tick: u32,
+    army: u8,
+    result: []const u8,
+};
+
+pub const Ping = struct {
+    tick: u32,
+    army: u8,
+    kind: []const u8,
+    x: f32,
+    y: f32,
+    text: []const u8,
+};
+
+pub const Reclaim = struct {
+    tick: u32,
+    source: u8,
+    prop: u32,
+};
+
+pub const ResourceGift = struct {
+    tick: u32,
+    army: u8,
+    to: u8,
+    // shares of what the giver had stored, the amounts given aren't recorded
+    mass: f32,
+    energy: f32,
+};
+
+pub const UnitGift = struct {
+    tick: u32,
+    army: u8,
+    to: u8,
+    units: u32,
+};
+
+pub const Desync = struct {
+    tick: u32,
+    source: u8,
+};
+
+pub const PauseRequest = struct {
+    tick: u32,
+    source: u8,
+    pause: bool,
+};
+
+pub const Drawing = struct {
+    const Self = @This();
+
+    tick: u32,
+    source: u8,
+    points: []f32,
+
+    pub fn deinit(self: Self, allocator: Allocator) void {
+        allocator.free(self.points);
+    }
+};
+
+pub const SiloBuild = struct {
+    tick: u32,
+    army: u8,
+    kind: []const u8,
 };
 
 pub const ReplayMetadata = struct {
@@ -137,13 +205,33 @@ pub const ParseError = error{
     FileTooLong,
     SystemError,
     ValueError,
-    Desync,
     InvalidReplay,
     NoSpaceLeft,
 };
 
+pub const BlueprintStat = struct {
+    built: u32,
+    lost: u32,
+    kills: u32,
+    lowest_health: ?f64 = null,
+};
+
+pub const BlueprintStats = struct {
+    const Map = std.json.ArrayHashMap(BlueprintStat);
+
+    units: Map = .{},
+
+    pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) !BlueprintStats {
+        // an empty Lua table is written as a list
+        if (try source.peekNextTokenType() == .array_begin) {
+            try source.skipValue();
+            return .{};
+        }
+        return .{ .units = try Map.jsonParse(allocator, source, options) };
+    }
+};
+
 pub const PlayerGameStats = struct {
-    defeated: ?f32 = null,
     type: []const u8,
     name: []const u8,
     faction: u8,
@@ -188,6 +276,7 @@ pub const PlayerGameStats = struct {
             excess: f64,
         },
     },
+    blueprints: BlueprintStats = .{},
 
     pub const GeneralStatsMetric = struct {
         mass: f64,

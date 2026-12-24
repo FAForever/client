@@ -26,17 +26,31 @@ lazy import pyqtgraph as pg
 
 from src.config import Settings
 from src.fa.maps import folderForMap
+from src.fa.maps_.map_utils import get_scmap_file
 from src.fa.maps_.preview import create_large_preview
+from src.fa.maps_.props import read_map_props
 from src.qt.utils import block_signals
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.rangeslider import RangeSlider
+from src.replays.replaydetails.replayformat import UnitRole
 from src.replays.replaydetails.replayformat import cmdTypeToString
 from src.replays.replaydetails.replayreader import ReplayParser
+from src.replays.replaydetails.types import OrderPoint
+from src.replays.replaydetails.utils import army_color
 
 if getattr(sys, "frozen", False):
     lazy from scipy_ndimage.ndimage._filters import gaussian_filter
 else:
     lazy from scipy.ndimage import gaussian_filter
+
+
+ROLE_CHOICES = {
+    "Army": UnitRole.ARMY,
+    "Engineers": UnitRole.ENGINEER,
+    "Factories and structures": UnitRole.FACTORY | UnitRole.STRUCTURE,
+    "Factory rally points": UnitRole.RALLY,
+}
+ALL_ROLES = ~UnitRole(0)
 
 
 def create_colorbar_hist() -> pg.HistogramLUTWidget:
@@ -156,8 +170,40 @@ class Heatmap(QWidget):
             players_layout.addWidget(checkbox)
         players_layout.addStretch()
 
+        self.reclaim_tab = QWidget()
+        self.reclaim_tab.setObjectName("overview_widget")
+        reclaim_layout = QVBoxLayout(self.reclaim_tab)
+        self.reclaim_checkbox = QCheckBox("Reclaimed props")
+        self.reclaim_checkbox.setChecked(
+            Settings.get("replaycard.heatmap/show_reclaims", default=True, type=bool),
+        )
+        self.reclaim_checkbox.checkStateChanged.connect(self.update_reclaims)
+        reclaim_layout.addWidget(self.reclaim_checkbox)
+        self.reclaim_status = QLabel()
+        self.reclaim_status.setWordWrap(True)
+        reclaim_layout.addWidget(self.reclaim_status)
+        reclaim_layout.addStretch()
+
+        self.units_tab = QWidget()
+        self.units_tab.setObjectName("overview_widget")
+        units_layout = QVBoxLayout(self.units_tab)
+        units_layout.addWidget(QLabel("Show orders given to:"))
+        self.visible_roles = UnitRole(
+            Settings.get("replaycard.heatmap/visible_roles", default=int(ALL_ROLES), type=int),
+        )
+        self.role_checkboxes: dict[UnitRole, QCheckBox] = {}
+        for label, role in ROLE_CHOICES.items():
+            checkbox = QCheckBox(label)
+            checkbox.setChecked(bool(role & self.visible_roles))
+            checkbox.checkStateChanged.connect(self.on_roles_changed)
+            self.role_checkboxes[role] = checkbox
+            units_layout.addWidget(checkbox)
+        units_layout.addStretch()
+
         self.filter_tab_widget.addTab(self.players_scroll_area, "Players")
         self.filter_tab_widget.addTab(self.commands_scroll_area, "Commands")
+        self.filter_tab_widget.addTab(self.units_tab, "Units")
+        self.filter_tab_widget.addTab(self.reclaim_tab, "Reclaim")
 
         _graphics_layout.addWidget(self.filter_tab_widget, 0, 2)
 
@@ -200,6 +246,12 @@ class Heatmap(QWidget):
         self.foreground_image.setVisible(visible)
         self.rotate_transform = QTransform().scale(1, -1)
         self.viewbox.addItem(self.foreground_image)
+
+        self.reclaim_scatter = pg.ScatterPlotItem(
+            size=7, symbol="s", hoverable=True, tip=lambda x, y, data: data,
+        )
+        self.reclaim_scatter.setZValue(2)
+        self.viewbox.addItem(self.reclaim_scatter)
 
         self.smooth_check_box = QCheckBox("Smoothing")
         smoothing = Settings.get("replaycard.heatmap/smoothing", True, type=bool)
@@ -291,6 +343,7 @@ class Heatmap(QWidget):
         self.heatmap_properties = HeatmapProperties()
 
         self.pts_norm = []
+        self.reclaims: list[tuple[int, int, dict]] = []
 
     def initialize(self, replay: ReplayParser) -> None:
         self.set_pts(replay)
@@ -331,6 +384,13 @@ class Heatmap(QWidget):
                 b.setChecked(False)
         self.generate_new_heatmap()
 
+    def on_roles_changed(self) -> None:
+        self.visible_roles = UnitRole(0)
+        for role, checkbox in self.role_checkboxes.items():
+            if checkbox.isChecked():
+                self.visible_roles |= role
+        self.generate_new_heatmap()
+
     def on_select_all_players(self, state: Qt.CheckState) -> None:
         show = state == Qt.CheckState.Checked
         for box in self.players_checkboxes.values():
@@ -344,6 +404,8 @@ class Heatmap(QWidget):
             group.setValue("foreground", self.foreground_control.isChecked())
             group.setValue("foreground_opacity", self.opacity_slider.value())
             group.setValue("visible_commands", self.visible_commands)
+            group.setValue("visible_roles", int(self.visible_roles))
+            group.setValue("show_reclaims", self.reclaim_checkbox.isChecked())
 
     def on_foreground_checked(self, state: Qt.CheckState) -> None:
         show = state == Qt.CheckState.Checked
@@ -362,6 +424,7 @@ class Heatmap(QWidget):
             box.setValue(value / 100)
 
     def generate_new_heatmap(self) -> None:
+        self.update_reclaims()
         if len(self.pts_norm) == 0:
             return
 
@@ -401,10 +464,10 @@ class Heatmap(QWidget):
 
     def points_normalized(
             self,
-            pts: list[tuple[int, float, float, int, int]],
+            pts: list[OrderPoint],
             max_x: float,
             max_y: float,
-    ) -> list[tuple[int, int, int, int, int]]:
+    ) -> list[tuple[int, int, int, int, int, int]]:
         pts.sort(key=lambda elem: elem[0])
 
         w = self.heatmap_properties.width - 1
@@ -419,8 +482,9 @@ class Heatmap(QWidget):
                 min(max(0, round((1 - (y / max_y)) * h)), h),
                 cmd_type,
                 source,
+                roles,
             )
-            for tick, x, y, cmd_type, source in pts
+            for tick, x, y, cmd_type, source, roles in pts
         ]
 
     def create_heatmap(self, ticks: int) -> None:
@@ -434,7 +498,9 @@ class Heatmap(QWidget):
         folder = folderForMap(replay.map_folder_name())
         if folder is None or not os.path.exists(folder):
             self.foreground_image.setPixmap(QPixmap())
+            self.set_reclaims(replay, None)
             return
+        self.set_reclaims(replay, get_scmap_file(folder))
         scale = self.heatmap_properties.get_scale()
         pixmap = create_large_preview(folder, scale=scale).scaled(
             self.heatmap_properties.size(),
@@ -443,6 +509,57 @@ class Heatmap(QWidget):
         )
         self.foreground_image.setPixmap(pixmap.transformed(self.rotate_transform))
 
+    def set_reclaims(self, replay: ReplayParser, scmap: str | None) -> None:
+        self.reclaims = []
+        props = None if scmap is None else read_map_props(scmap)
+        if props is None:
+            self.reclaim_status.setText(
+                "Shown once the map is downloaded." if scmap is None
+                else "Couldn't read the map's props.",
+            )
+            self.update_reclaims()
+            return
+
+        map_size = replay.map_pixel_size()
+        w = self.heatmap_properties.width - 1
+        h = self.heatmap_properties.height - 1
+        reclaimed = set()
+        for reclaim in replay.reclaims:
+            prop_id, source = reclaim["prop"], reclaim["source"]
+            # props made during the game, such as wrecks, aren't in the map
+            if prop_id >= len(props) or (prop_id, source) in reclaimed or source not in replay.army:
+                continue
+            reclaimed.add((prop_id, source))
+            prop = props[prop_id]
+            army = replay.army[source]
+            name = os.path.basename(prop.blueprint).removesuffix(".bp")
+            spot = {
+                "pos": (prop.x / map_size.width() * w, (1 - prop.z / map_size.height()) * h),
+                "brush": pg.mkBrush(army_color(army)),
+                "pen": pg.mkPen("k"),
+                "data": f"{seconds_to_human(reclaim['tick'] // 10)} {army['PlayerName']}: {name}",
+            }
+            self.reclaims.append((reclaim["tick"], source, spot))
+        self.reclaim_status.setText(
+            f"{len(self.reclaims)} props of the map were ordered to be reclaimed. "
+            "Wrecks of units aren't shown.",
+        )
+        self.update_reclaims()
+
+    def update_reclaims(self) -> None:
+        low, high = self.heatmapRangeSlider.low(), self.heatmapRangeSlider.high()
+        self.reclaim_scatter.setData(
+            spots=[
+                spot
+                for tick, source, spot in self.reclaims
+                if (
+                    self.reclaim_checkbox.isChecked()
+                    and (source >= len(self.visible_players) or self.visible_players[source])
+                    and low < tick < high
+                )
+            ],
+        )
+
     def make_image_data(self, pts: Counter[tuple[int, int]]) -> pg.numpy.ndarray:
         pixels = pg.numpy.zeros((self.heatmap_properties.width, self.heatmap_properties.height))
         for (x, y), count in pts.items():
@@ -450,12 +567,14 @@ class Heatmap(QWidget):
         return pixels
 
     def filter_points(self, fromTick: int, toTick: int) -> Counter[tuple[int, int]]:
+        all_roles = self.visible_roles == ALL_ROLES
         return Counter(
             (x, y)
-            for (tick, x, y, cmd_type, source) in self.pts_norm
+            for (tick, x, y, cmd_type, source, roles) in self.pts_norm
             if (
                 self.visible_commands[cmd_type]
                 and self.visible_players[source]
                 and fromTick < tick < toTick
+                and (all_roles or roles & self.visible_roles)
             )
         )

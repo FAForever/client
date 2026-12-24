@@ -86,10 +86,7 @@ pub const SliceIterator = struct {
     }
 
     pub fn read_string(self: *Self) []const u8 {
-        var len: usize = 0;
-        while (self.ptr[len] != '\x00') {
-            len += 1;
-        }
+        const len = mem.indexOfScalar(u8, self.ptr[0..self.len], 0) orelse self.len;
         const slice = self.ptr[0..len];
         self.ignoreMany(len + 1);
         return slice;
