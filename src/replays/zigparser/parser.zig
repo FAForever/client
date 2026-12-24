@@ -713,6 +713,8 @@ pub const Parser = struct {
                     try self.process_command_target(moved_cmd, group);
                 },
                 .CMDST_IssueCommand, .CMDST_IssueFactoryCommand => {
+                    if (message_len < 7 or
+                        utils.cast_int(u32, self.replay_buf.ptr[0..4]) > (message_len - 7) / 4) break;
                     const player = self.player_source.?;
                     try self.process_issue_command(player, message_op == .CMDST_IssueFactoryCommand);
                 },

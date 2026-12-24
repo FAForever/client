@@ -384,6 +384,8 @@ class ReplayParser(QObject):
 
                 case ECmdStreamOp.CMDST_IssueCommand | ECmdStreamOp.CMDST_IssueFactoryCommand:
                     unitNums = self.binary.readUInt32()
+                    if unitNums > (message_len - 7) // 4:
+                        break
                     units = [self.binary.readUInt32() for _ in range(unitNums)]
                     cmd_id = self.binary.readUInt32()
                     self.binary.skipRawData(4)
