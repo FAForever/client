@@ -619,11 +619,12 @@ pub const Parser = struct {
     }
 
     fn process_info_pair(self: *Self, pair_size: u16) ParseError!void {
-        const left_before = self.replay_buf.len;
-        const entity_id = self.replay_buf.read_uint32();
-        const name = self.replay_buf.read_string();
-        const value = self.replay_buf.read_string();
-        self.replay_buf.ignoreMany(pair_size - (left_before - self.replay_buf.len));
+        var pair = SliceIterator.from_slice(self.replay_buf.ptr[0..pair_size]);
+        self.replay_buf.ignoreMany(pair_size);
+        if (pair.len < 4) return;
+        const entity_id = pair.read_uint32();
+        const name = pair.read_string();
+        const value = pair.read_string();
 
         const kind: []const u8 = if (std.mem.eql(u8, name, "SiloBuildNuke"))
             "nuke"
@@ -681,9 +682,11 @@ pub const Parser = struct {
             try self.body_data.commands.put(@as(u8, @intCast(i)), list);
         }
         const moved_cmd = @intFromEnum(CommandType.MovePreviouslyIssuedCommand);
-        while (self.replay_buf.len > 0) {
+        while (self.replay_buf.len >= 3) {
             const message_op: Operation = @enumFromInt(self.replay_buf.next().?);
             const message_len = self.replay_buf.read_int(u16);
+            // a replay cut off mid-frame
+            if (message_len < 3 or message_len - 3 > self.replay_buf.len) break;
 
             switch (message_op) {
                 .CMDST_Advance => {

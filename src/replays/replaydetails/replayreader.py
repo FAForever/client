@@ -196,7 +196,7 @@ class ReplayParser(QObject):
 
     def return_next_string(self) -> str:
         buf = b""
-        while (c := self.binary.readRawData(1)) != b"\0":
+        while (c := self.binary.readRawData(1)) and c != b"\0":
             buf += c
         try:
             return buf.decode("utf-8")
@@ -205,7 +205,7 @@ class ReplayParser(QObject):
             return buf.decode("cp1251" if cyrillic else "cp1252", errors="replace")
 
     def read_until_null(self):
-        while self.binary.readRawData(1) != b"\0":
+        while self.binary.readRawData(1) not in (b"\0", b""):
             continue
 
     def parse_lua(self, lua_type: int | None = None) -> Any:
@@ -305,6 +305,9 @@ class ReplayParser(QObject):
         while not self.binary.atEnd():
             message_op = self.binary.readUInt8()
             message_len = self.binary.readUInt16()
+            # a replay cut off mid-frame
+            if message_len < 3 or message_len - 3 > device.size() - device.pos():
+                break
             match message_op:
                 case ECmdStreamOp.CMDST_Advance:
                     self.ticks += self.binary.readUInt32()
@@ -375,12 +378,9 @@ class ReplayParser(QObject):
                     self.append_team_event(function, lua, units)
 
                 case ECmdStreamOp.CMDST_ProcessInfoPair:
-                    pair_start = device.pos()
-                    entity_id = self.binary.readUInt32()
-                    name = self.return_next_string()
-                    value = self.return_next_string()
-                    self.binary.skipRawData(message_len - 3 - (device.pos() - pair_start))
-                    self.append_silo_build(entity_id, name, value)
+                    pair = self.binary.readRawData(message_len - 3)
+                    name, value, *_ = pair[4:].split(b"\0") + [b"", b""]
+                    self.append_silo_build(int.from_bytes(pair[:4], "little"), name, value)
 
                 case ECmdStreamOp.CMDST_IssueCommand | ECmdStreamOp.CMDST_IssueFactoryCommand:
                     unitNums = self.binary.readUInt32()
@@ -518,9 +518,9 @@ class ReplayParser(QObject):
                     "text": name if isinstance(name, str) else "",
                 })
 
-    def append_silo_build(self, entity_id: int, name: str, value: str) -> None:
-        kind = {"SiloBuildNuke": "nuke", "SiloBuildTactical": "tactical"}.get(name)
-        if kind is None or value != "add":
+    def append_silo_build(self, entity_id: int, name: bytes, value: bytes) -> None:
+        kind = {b"SiloBuildNuke": "nuke", b"SiloBuildTactical": "tactical"}.get(name)
+        if kind is None or value != b"add":
             return
         if (army := self.army_positions.get((entity_id >> 20) & 0xFF)) is not None:
             self.silo_builds.append({"tick": self.ticks, "army": army, "kind": kind})
