@@ -1,4 +1,4 @@
-from __future__ import annotations
+from PyQt6.QtCore import pyqtSignal
 
 from src.model.chat.chatter import Chatter
 from src.model.modelitemset import ModelItemSet
@@ -9,6 +9,8 @@ from src.model.transaction import transactional
 
 
 class Chatterset(ModelItemSet[str, Chatter]):
+    before_renamed = pyqtSignal(object, str, object)
+
     def __init__(self, playerset: Playerset) -> None:
         super().__init__()
         self._playerset = playerset
@@ -77,6 +79,7 @@ class Chatterset(ModelItemSet[str, Chatter]):
         if olduser.name in self._items:
             del self._items[olduser.name]
         self._items[user.name] = user
+        self.before_renamed.emit(user, olduser.name, _transaction)
 
         newplayer = self._playerset.get_by_name(user.name)
         user.set_player(newplayer, _transaction=_transaction)

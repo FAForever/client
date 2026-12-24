@@ -41,7 +41,7 @@ class ChatterModelItem(QtListModelItem):
         self.cc = cc
 
         self.cc.updated.connect(self._updated)
-        self.chatter.updated.connect(self._updated)
+        self.chatter.updated.connect(self._at_chatter_updated)
         self.chatter.newPlayer.connect(self._set_player)
         self._chatter_rel = self._relation.chatters[self.chatter.id_key]
         self._chatter_rel.updated.connect(self._updated)
@@ -62,6 +62,13 @@ class ChatterModelItem(QtListModelItem):
 
     def _updated(self):
         self.updated.emit(self)
+
+    def _at_chatter_updated(self, chatter: Chatter, old: Chatter) -> None:
+        if chatter.name != old.name:
+            self._chatter_rel.updated.disconnect(self._updated)
+            self._chatter_rel = self._relation.chatters[chatter.id_key]
+            self._chatter_rel.updated.connect(self._updated)
+        self._updated()
 
     def _new_request(self) -> DownloadRequest:
         request = DownloadRequest()
