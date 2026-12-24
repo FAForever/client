@@ -750,7 +750,7 @@ pub const Parser = struct {
     }
 
     // a check is failed by a source whose digest differs from the most common across sources,
-    // checks with no such digest are skipped
+    // on a tie every source fails unless one of them has failed already
     fn find_desyncs(self: *Self) ParseError!void {
         const checksums = self.checksums.items;
         std.sort.insertion(Checksum, checksums, {}, Checksum.before);
@@ -761,6 +761,7 @@ pub const Parser = struct {
             while (end < checksums.len and checksums[end].tick == checksums[start].tick) end += 1;
             const group = checksums[start..end];
             start = end;
+            if (group.len < 2) continue;
 
             var majority: *const [16]u8 = &group[0].digest;
             var majority_count: usize = 0;

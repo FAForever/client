@@ -85,13 +85,17 @@ except ImportError:
 
 
 # a check is failed by a source whose digest differs from the most common across sources,
-# checks with no such digest are skipped
+# on a tie every source fails unless one of them has failed already
 def find_desyncs(checksums: Iterable[tuple[int, int, bytes]]) -> list[Desync]:
     failing_since: dict[int, int | None] = {}
     for tick, group in groupby(sorted(checksums, key=itemgetter(0)), key=itemgetter(0)):
         checks = list(group)
+        if len(checks) < 2:
+            continue
         counts = Counter(digest for _, _, digest in checks).most_common(2)
         if len(counts) > 1 and counts[0][1] == counts[1][1]:
+            if all(failing_since.get(source) is None for _, source, _ in checks):
+                failing_since.update((source, tick) for _, source, _ in checks)
             continue
         majority = counts[0][0]
         for _, source, digest in checks:

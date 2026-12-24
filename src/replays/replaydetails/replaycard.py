@@ -233,7 +233,9 @@ class ReplayDetailsCard(QtWidgets.QDialog):
             who = f"{name}'s game stopped matching the other players' games at {time}"
         else:
             listed = ", ".join(f"{name} (at {time})" for name, time in games)
-            who = f"the games of {listed} stopped matching the other players' games"
+            sources = {desync["source"] for desync in replay.desyncs}
+            others = "each other" if sources >= set(replay.players) else "the other players' games"
+            who = f"the games of {listed} stopped matching {others}"
         self.desync_warning.setText(
             f"Desync: {who}. What happened in a desynced game afterwards differed from what the "
             "other players saw, but orders are still shown as they were given.",
