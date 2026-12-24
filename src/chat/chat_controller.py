@@ -465,22 +465,22 @@ class ChatController(QObject):
             notice = "Sending failed. Check your connection."
             self._announce(self._channels[cid], notice)
 
-    def join_channel(self, cid: ChannelID) -> None:
+    def join_channel(self, cid: ChannelID) -> bool:
         # Don't join a private channel with ourselves
         if (
             cid.type == ChannelType.PRIVATE
             and cid.name == self._connection.nickname
         ):
-            return
+            return False
 
         self.join_requested.emit(cid)
         if cid.type == ChannelType.PUBLIC:
-            self._connection.join(cid.name)
-        else:
-            self._check_add_new_channel(cid)
+            return self._connection.join(cid.name)
+        self._schedule(_call(self._check_add_new_channel, cid))
+        return True
 
-    def join_public_channel(self, name: str) -> None:
-        self.join_channel(ChannelID(ChannelType.PUBLIC, name))
+    def join_public_channel(self, name: str) -> bool:
+        return self.join_channel(ChannelID(ChannelType.PUBLIC, name))
 
     def join_private_channel(self, name):
         self.join_channel(ChannelID(ChannelType.PRIVATE, name))
@@ -497,12 +497,8 @@ class ChatController(QObject):
             self._schedule(_call(self._at_new_line, cid, None, line))
 
     def leave_channel(self, cid, reason):
-        if cid.type == ChannelType.PRIVATE:
-            self._delete_channel_ignoring_connection(cid)
-        else:
-            if not self._connection.part(cid.name, reason):
-                # We're disconnected from IRC - allow user to close tabs anyway
-                self._delete_channel_ignoring_connection(cid)
+        if cid.type == ChannelType.PRIVATE or not self._connection.part(cid.name, reason):
+            self._schedule(_call(self._delete_channel_ignoring_connection, cid))
 
     def _delete_channel_ignoring_connection(self, cid):
         self._channels.pop(cid, None)

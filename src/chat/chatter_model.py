@@ -187,7 +187,7 @@ class ChatterModel(QAbstractListModel):
 
     def set_held(self, held: bool) -> None:
         self._held = held
-        if not held and (self._pending or self._staged):
+        if not held:
             self._pending_timer.start()
 
     def _set_loading(self, value: bool) -> None:

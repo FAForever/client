@@ -233,3 +233,19 @@ def test_large_batch_resets_once(env, application):
     assert env.model.rowCount() == 503
     keys = [r.key for r in env.model._rows]
     assert keys == sorted(keys)
+
+
+def test_release_clears_loading_when_nothing_is_left(env, application):
+    states = []
+    env.model.loading_changed.connect(states.append)
+    env.model.set_held(True)
+    for i in range(3):
+        env.join(f"user{i}")
+    env.flush(application)
+    assert states == [True]
+
+    for i in range(3):
+        del env.chat.channelchatters[(CID, f"user{i}")]
+    env.model.set_held(False)
+    env.flush(application)
+    assert states == [True, False]
