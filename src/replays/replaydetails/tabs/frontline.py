@@ -205,6 +205,8 @@ class TerritoryMap(PlaybackMap):
                 densities[team] = gaussian_filter(counts, self.smoothing)
 
         total = densities.sum(axis=0)
+        if not total.any():
+            return image, front_line
         scale = np.percentile(total[total > 0], 90)
         # lone orders, such as a scout's, don't claim an area
         claimed = total >= self.min_activity * scale
