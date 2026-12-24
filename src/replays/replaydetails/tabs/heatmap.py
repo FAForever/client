@@ -513,7 +513,10 @@ class Heatmap(QWidget):
         self.reclaims = []
         props = None if scmap is None else read_map_props(scmap)
         if props is None:
-            self.reclaim_status.setText("Shown once the map is downloaded.")
+            self.reclaim_status.setText(
+                "Shown once the map is downloaded." if scmap is None
+                else "Couldn't read the map's props.",
+            )
             self.update_reclaims()
             return
 
