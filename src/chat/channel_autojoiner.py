@@ -73,9 +73,8 @@ class ChannelAutojoiner:
         self._autojoin_newbie()
         self._autojoin_lang()
 
-    def _join_all(self, channels: list[str]) -> None:
-        for name in channels:
-            self._controller.join_public_channel(name)
+    def _join_all(self, channels: list[str]) -> list[str]:
+        return [name for name in channels if not self._controller.join_public_channel(name)]
 
     def _autojoin_base(self):
         self._join_all(self.base_channels)
@@ -92,13 +91,11 @@ class ChannelAutojoiner:
     def _autojoin_lobby(self, message: SocialCommand) -> None:
         channels = message["autojoin"]
         if self._model.connected:
-            self._join_all(channels)
-        else:
-            self._saved_lobby_channels = channels
+            channels = self._join_all(channels)
+        self._saved_lobby_channels = channels
 
     def _autojoin_saved_lobby(self) -> None:
-        self._join_all(self._saved_lobby_channels)
-        self._saved_lobby_channels = []
+        self._saved_lobby_channels = self._join_all(self._saved_lobby_channels)
 
     def _autojoin_newbie(self) -> None:
         if not self._chat_config.newbies_channel:

@@ -33,32 +33,9 @@ class ChannelChatterset(ModelItemSet[tuple[ChannelID, str], ChannelChatter]):
             return
         self.emit_removed(chatter, _transaction)
 
-
-class ChatterChannelIndex:
-    def __init__(self):
-        self._by_channel: dict[ChannelID, set[ChannelChatter]] = {}
-        self._by_chatter: dict[str, set[ChannelChatter]] = {}
-
-    def ccs_by_chatter(self, chatter: Chatter) -> set[ChannelChatter]:
-        return self._by_chatter.setdefault(chatter.id_key, set())
-
-    def ccs_by_channel(self, channel: Channel) -> set[ChannelChatter]:
-        return self._by_channel.setdefault(channel.id_key, set())
-
-    def add_cc(self, cc: ChannelChatter) -> None:
-        self.ccs_by_chatter(cc.chatter).add(cc)
-        self.ccs_by_channel(cc.channel).add(cc)
-
-    def remove_cc(self, cc: ChannelChatter) -> None:
-        chat_ccs = self.ccs_by_chatter(cc.chatter)
-        chat_ccs.remove(cc)
-        if not chat_ccs:
-            del self._by_chatter[cc.chatter.id_key]
-
-        chan_ccs = self.ccs_by_channel(cc.channel)
-        chan_ccs.remove(cc)
-        if not chan_ccs:
-            del self._by_channel[cc.channel.id_key]
+    def rekey(self, old_key: tuple[ChannelID, str]) -> None:
+        cc = self._items.pop(old_key)
+        self._items[cc.id_key] = cc
 
 
 class ChannelChatterRelation:
@@ -71,11 +48,11 @@ class ChannelChatterRelation:
         self._channels = channels
         self._chatters = chatters
         self._channelchatters = channelchatters
-        self._index = ChatterChannelIndex()
 
         self._channelchatters.before_added.connect(self._new_cc)
         self._channelchatters.before_removed.connect(self._removed_cc)
         self._chatters.before_removed.connect(self._removed_chatter)
+        self._chatters.before_renamed.connect(self._renamed_chatter)
         self._channels.before_removed.connect(self._removed_channel)
 
     def _new_cc(
@@ -83,29 +60,38 @@ class ChannelChatterRelation:
         cc: ChannelChatter,
         _transaction: ModelTransaction = ModelTransaction(),
     ) -> None:
-        self._index.add_cc(cc)
         cc.channel.add_chatter(cc, _transaction=_transaction)
-        cc.chatter.add_channel(cc, _transaction=_transaction)
+        cc.chatter.add_channel(cc)
 
     def _removed_cc(
         self,
         cc: ChannelChatter,
         _transaction: ModelTransaction = ModelTransaction(),
     ) -> None:
-        self._index.remove_cc(cc)
         cc.channel.remove_chatter(cc, _transaction=_transaction)
-        cc.chatter.remove_channel(cc, _transaction=_transaction)
+        cc.chatter.remove_channel(cc)
 
     def _removed_chatter(
         self,
         chatter: Chatter,
         _transaction: ModelTransaction = ModelTransaction(),
     ) -> None:
-        ccs = set(self._index.ccs_by_chatter(chatter))
-        for cc in ccs:
+        for cc in list(chatter.channels.values()):
             self._channelchatters.del_item(cc.id_key, _transaction=_transaction)
 
+    def _renamed_chatter(
+        self,
+        chatter: Chatter,
+        old_name: str,
+        _transaction: ModelTransaction = ModelTransaction(),
+    ) -> None:
+        old_channels, chatter.channels = chatter.channels, {}
+        for cc in old_channels.values():
+            old_key = (cc.channel.id_key, old_name)
+            self._channelchatters.rekey(old_key)
+            cc.channel.chatters[cc.id_key] = cc.channel.chatters.pop(old_key)
+            chatter.channels[cc.id_key] = cc
+
     def _removed_channel(self, channel: Channel, _transaction: ModelTransaction) -> None:
-        ccs = set(self._index.ccs_by_channel(channel))
-        for cc in ccs:
+        for cc in list(channel.chatters.values()):
             self._channelchatters.del_item(cc.id_key, _transaction=_transaction)

@@ -28,7 +28,6 @@ from src.chat.chat_area import ChatAreaEntry
 from src.chat.chat_controller import ChatController
 from src.chat.chatter_menu import ChatterMenu
 from src.chat.chatter_model import ChatterEventFilter
-from src.chat.chatter_model import ChatterFilterModel
 from src.chat.chatter_model import ChatterFormat
 from src.chat.chatter_model import ChatterItemDelegate
 from src.chat.chatter_model import ChatterLayout
@@ -612,7 +611,7 @@ class ChattersView:
         widget: ChannelWidget,
         chatter_layout: ChatterLayout,
         delegate: ChatterItemDelegate,
-        model: ChatterFilterModel,
+        model: ChatterModel,
         controller: ChatController,
         event_filter: ChatterEventFilter,
         double_click_handler: ChatterDoubleClickHandler,
@@ -631,6 +630,9 @@ class ChattersView:
         widget.set_chatter_model(self.model)
         widget.set_chatter_event_filter(self.event_filter)
         widget.chatter_list_resized.connect(self._at_chatter_list_resized)
+        model.loading_changed.connect(widget.set_chatters_loading)
+        model.set_held(controller.busy)
+        controller.busy_changed.connect(model.set_held)
         view_parameters.updated.connect(self._at_view_parameters_updated)
         self.event_filter.double_clicked.connect(
             self._double_click_handler.handle,
@@ -655,7 +657,6 @@ class ChattersView:
         model = ChatterModel.build(
             channel, sorter=sorter, relation_trackers=user_relations.trackers, **kwargs,
         )
-        filter_model = ChatterFilterModel.build(model, **kwargs)
 
         chatter_layout = ChatterLayout.build(**kwargs)
         chatter_menu = ChatterMenu.build(**kwargs)
@@ -667,7 +668,7 @@ class ChattersView:
         view_parameters = ChattersViewParameters.build(**kwargs)
 
         return cls(
-            widget, chatter_layout, delegate, filter_model,
+            widget, chatter_layout, delegate, model,
             controller, event_filter, double_click_handler, view_parameters,
         )
 

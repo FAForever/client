@@ -774,6 +774,7 @@ class ClientWindow(FormClass, BaseClass):
             model=self._chat_model,
             controller=chat_controller,
             parent_widget=self,
+            playerset=self.players,
             theme=util.THEME,
             chat_config=self._chat_config,
             player_colors=self.player_colors,

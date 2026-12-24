@@ -257,7 +257,7 @@ class ChannelWidget(QObject):
             doc.addResource(QTextDocument.ResourceType.ImageResource, link, pix)
 
     def _set_chatter_filter(self, text):
-        self.nick_list.model().setFilterFixedString(text)
+        self.nick_list.model().set_filter_text(text)
 
     def _at_line_typed(self):
         text = self.chat_edit.text()
@@ -308,7 +308,9 @@ class ChannelWidget(QObject):
 
     def set_chatter_model(self, model):
         self.nick_list.setModel(model)
-        model.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+
+    def set_chatters_loading(self, loading: bool) -> None:
+        self.nick_list.set_loading(loading)
 
     def set_chatter_event_filter(self, event_filter):
         self.nick_list.viewport().installEventFilter(event_filter)

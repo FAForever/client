@@ -17,7 +17,7 @@ from src.client.connection import ServerConnection
 from src.config import SettingsCls
 from src.model.chat.chatter import Chatter
 from src.model.chat.chatterset import Chatterset
-from src.model.modelitem import ModelItem
+from src.model.modelitemset import Keyed
 from src.model.modelitemset import ModelItemSet
 from src.model.player import Player
 from src.model.playerset import Playerset
@@ -421,7 +421,7 @@ class UserRelationship(QObject):
     updated = pyqtSignal()
 
 
-class RelationshipTracker[KT, VT: ModelItem](QObject):
+class RelationshipTracker[KT, VT: Keyed](QObject):
     """
     This class listens to relationship change events and distributes them among
     objects corresponding to particular chatters / players. This is done so
@@ -462,14 +462,12 @@ class RelationshipTracker[KT, VT: ModelItem](QObject):
         self._at_relation_updated(key)
 
     def _at_relation_updated(self, key: KT, /) -> None:
-        tracker = self._trackers.get(key, None)
-        if tracker is None:
-            return
-        tracker.updated.emit()
+        if (tracker := self._trackers.get(key)) is not None:
+            tracker.updated.emit()
         self.updated.emit(key)
 
 
-class FriendFoeTracker[KT, VT: ModelItem](RelationshipTracker[KT, VT]):
+class FriendFoeTracker[KT, VT: Keyed](RelationshipTracker[KT, VT]):
     def __init__(self, friendfoes: FriendFoeModel[KT], item_set: ModelItemSet[KT, VT]) -> None:
         super().__init__(item_set)
         self._friendfoes = friendfoes

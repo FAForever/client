@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from collections.abc import Iterator
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -77,6 +75,7 @@ class Lines(QObject):
 class Channel(ModelItem):
     added_chatter = pyqtSignal(object)
     removed_chatter = pyqtSignal(object)
+    chatter_updated = pyqtSignal(object)
 
     def __init__(
         self,

@@ -1,14 +1,20 @@
+from collections.abc import Hashable
 from collections.abc import Iterator
+from typing import Protocol
 
 from PyQt6.QtCore import pyqtSignal
 
-from src.model.modelitem import ModelItem
 from src.model.qobjectmapping import QObjectMapping
 from src.model.transaction import ModelTransaction
 from src.model.transaction import transactional
 
 
-class ModelItemSet[KT, VT: ModelItem](QObjectMapping[KT, VT]):
+class Keyed(Protocol):
+    @property
+    def id_key(self) -> Hashable: ...
+
+
+class ModelItemSet[KT, VT: Keyed](QObjectMapping[KT, VT]):
     added = pyqtSignal(object)
     removed = pyqtSignal(object)
     before_added = pyqtSignal(object, object)
@@ -26,6 +32,12 @@ class ModelItemSet[KT, VT: ModelItem](QObjectMapping[KT, VT]):
 
     def __iter__(self) -> Iterator[KT]:
         return iter(self._items)
+
+    def __contains__(self, key: object, /) -> bool:
+        return key in self._items
+
+    def get(self, key: KT, default: VT | None = None) -> VT | None:
+        return self._items.get(key, default)
 
     def emit_added(self, value: VT, _transaction: ModelTransaction = ModelTransaction()) -> None:
         _transaction.emit(self.added, value)

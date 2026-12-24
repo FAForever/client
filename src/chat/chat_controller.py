@@ -1,9 +1,15 @@
+import time
+from collections import deque
+from collections.abc import Callable
+from collections.abc import Iterable
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 from typing import Self
 
 from PyQt6.QtCore import QObject
+from PyQt6.QtCore import QTimer
 from PyQt6.QtCore import pyqtSignal
 
 from src.chat.ircconnection import ChatterInfo
@@ -31,9 +37,23 @@ class HiddenChatter:
     elevations: dict[ChannelID, str]
 
 
+def _call(fn: Callable[..., None], *args: Any) -> Iterator[None]:
+    fn(*args)
+    yield
+
+
 class ChatController(QObject):
+    """
+    Connection events go through one FIFO queue processed in time slices, so that a big
+    batch (e.g. a channel's full chatter list) yields to the event loop without letting
+    later events overtake it
+    """
+
+    WORK_BUDGET = 0.015
+
     join_requested = pyqtSignal(object)
     chatter_away_changed = pyqtSignal(object)
+    busy_changed = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -52,20 +72,31 @@ class ChatController(QObject):
         self._line_metadata_builder = line_metadata_builder
         self._hidden: dict[str, HiddenChatter] = {}
 
+        self.busy = False
+        self._work: deque[Iterator[None]] = deque()
+        self._work_timer = QTimer(self)
+        self._work_timer.setSingleShot(True)
+        self._work_timer.timeout.connect(self._run_work)
+
         c = connection
-        c.new_line.connect(self._at_new_line)
-        c.new_channel_chatters.connect(self._at_new_channel_chatters)
-        c.channel_chatter_left.connect(self._at_channel_chatter_left)
-        c.channel_chatter_joined.connect(self._at_channel_chatter_joined)
-        c.chatter_quit.connect(self._at_chatter_quit)
-        c.quit_channel.connect(self._at_quit_channel)
-        c.chatter_renamed.connect(self._at_chatter_renamed)
-        c.chatter_away_changed.connect(self._at_chatter_away_changed)
-        c.new_chatter_elevation.connect(self._at_new_chatter_elevation)
-        c.new_channel_topic.connect(self._at_new_channel_topic)
-        c.connected.connect(self._at_connected)
-        c.disconnected.connect(self._at_disconnected)
-        c.new_server_message.connect(self._at_new_server_message)
+        for signal, handler in (
+            (c.new_line, self._at_new_line),
+            (c.channel_chatter_left, self._at_channel_chatter_left),
+            (c.channel_chatter_joined, self._at_channel_chatter_joined),
+            (c.chatter_quit, self._at_chatter_quit),
+            (c.quit_channel, self._at_quit_channel),
+            (c.chatter_renamed, self._at_chatter_renamed),
+            (c.chatter_away_changed, self._at_chatter_away_changed),
+            (c.new_chatter_elevation, self._at_new_chatter_elevation),
+            (c.new_channel_topic, self._at_new_channel_topic),
+            (c.connected, self._at_connected),
+            (c.disconnected, self._at_disconnected),
+            (c.new_server_message, self._at_new_server_message),
+        ):
+            signal.connect(self._queued(handler))
+        c.new_channel_chatters.connect(
+            lambda cid, chatters: self._schedule(self._add_channel_chatters(cid, chatters)),
+        )
 
     @classmethod
     def build(
@@ -78,6 +109,37 @@ class ChatController(QObject):
         **kwargs: Any,
     ) -> Self:
         return cls(connection, model, user_relations, chat_config, line_metadata_builder)
+
+    def _queued(self, handler: Callable[..., None]) -> Callable[..., None]:
+        return lambda *args: self._schedule(_call(handler, *args))
+
+    def _schedule(self, work: Iterator[None]) -> None:
+        self._work.append(work)
+        if len(self._work) == 1:
+            self._run_work()
+
+    def _run_work(self) -> None:
+        deadline = time.perf_counter() + self.WORK_BUDGET
+        try:
+            while self._work:
+                for _ in self._work[0]:
+                    if time.perf_counter() >= deadline:
+                        self._set_busy(True)
+                        return
+                self._work.popleft()
+        except Exception:
+            self._work.popleft()
+            raise
+        finally:
+            if self._work:
+                self._work_timer.start()
+            else:
+                self._set_busy(False)
+
+    def _set_busy(self, value: bool) -> None:
+        if self.busy != value:
+            self.busy = value
+            self.busy_changed.emit(value)
 
     @property
     def _channels(self) -> Channelset:
@@ -211,12 +273,23 @@ class ChatController(QObject):
 
         self._add_line(self._channels[cid], line)
 
-    def _at_new_channel_chatters(self, cid, chatters):
+    def _add_channel_chatters(
+        self,
+        cid: ChannelID,
+        chatters: Iterable[ChatterInfo],
+    ) -> Iterator[None]:
+        seen_channel = False
         for c in chatters:
+            # stop if the channel got closed between slices
+            if cid in self._channels:
+                seen_channel = True
+            elif seen_channel:
+                return
             self._add_or_update_cc(cid, c)
+            yield
 
     def _at_channel_chatter_joined(self, cid, chatter):
-        self._at_new_channel_chatters(cid, [chatter])
+        self._add_or_update_cc(cid, chatter)
         self._announce_join(cid, chatter)
 
     def _at_channel_chatter_left(self, cid, chatter):
@@ -288,9 +361,7 @@ class ChatController(QObject):
     def _at_chatter_renamed(self, old, new):
         if (hidden := self._hidden.pop(old, None)) is not None:
             self._hidden[new] = hidden
-        if old not in self._chatters:
-            return
-        self._chatters[old].update(name=new)
+        self._chatters.rename(old, new)
 
     def _at_new_chatter_elevation(self, cid, chatter, added, removed):
         def merged(old: str) -> str:
@@ -335,11 +406,24 @@ class ChatController(QObject):
                 self._trim_channel_lines(channel)
         elif option == "load_away_chatters":
             if self._chat_config.load_away_chatters:
-                for name in list(self._hidden):
-                    self._reveal(name, away=True)
+                self._schedule(self._reveal_all())
             else:
-                for chatter in [c for c in self._chatters.values() if c.away]:
-                    self._hide(chatter)
+                self._schedule(self._hide_away())
+
+    def _reveal_all(self) -> Iterator[None]:
+        for name in list(self._hidden):
+            if not self._chat_config.load_away_chatters:
+                return
+            self._reveal(name, away=True)
+            yield
+
+    def _hide_away(self) -> Iterator[None]:
+        for name in [c.name for c in self._chatters.values() if c.away]:
+            if self._chat_config.load_away_chatters:
+                return
+            if (chatter := self._chatters.get(name)) is not None and chatter.away:
+                self._hide(chatter)
+            yield
 
     def _trim_channel_lines(self, channel):
         max_ = self._chat_config.max_chat_lines
@@ -381,22 +465,22 @@ class ChatController(QObject):
             notice = "Sending failed. Check your connection."
             self._announce(self._channels[cid], notice)
 
-    def join_channel(self, cid: ChannelID) -> None:
+    def join_channel(self, cid: ChannelID) -> bool:
         # Don't join a private channel with ourselves
         if (
             cid.type == ChannelType.PRIVATE
             and cid.name == self._connection.nickname
         ):
-            return
+            return False
 
         self.join_requested.emit(cid)
         if cid.type == ChannelType.PUBLIC:
-            self._connection.join(cid.name)
-        else:
-            self._check_add_new_channel(cid)
+            return self._connection.join(cid.name)
+        self._schedule(_call(self._check_add_new_channel, cid))
+        return True
 
-    def join_public_channel(self, name: str) -> None:
-        self.join_channel(ChannelID(ChannelType.PUBLIC, name))
+    def join_public_channel(self, name: str) -> bool:
+        return self.join_channel(ChannelID(ChannelType.PUBLIC, name))
 
     def join_private_channel(self, name):
         self.join_channel(ChannelID(ChannelType.PRIVATE, name))
@@ -410,15 +494,11 @@ class ChatController(QObject):
     ) -> None:
         if not self._connection.echoes_messages:
             line = ChatLine(self._connection.nickname, msg, type_, reply_to=reply_to)
-            self._at_new_line(cid, None, line)
+            self._schedule(_call(self._at_new_line, cid, None, line))
 
     def leave_channel(self, cid, reason):
-        if cid.type == ChannelType.PRIVATE:
-            self._delete_channel_ignoring_connection(cid)
-        else:
-            if not self._connection.part(cid.name, reason):
-                # We're disconnected from IRC - allow user to close tabs anyway
-                self._delete_channel_ignoring_connection(cid)
+        if cid.type == ChannelType.PRIVATE or not self._connection.part(cid.name, reason):
+            self._schedule(_call(self._delete_channel_ignoring_connection, cid))
 
     def _delete_channel_ignoring_connection(self, cid):
         self._channels.pop(cid, None)
