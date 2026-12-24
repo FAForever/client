@@ -35,6 +35,8 @@ class Totals(NamedTuple):
     mass_out: float
     mass_wasted: float
     energy_in: float
+    energy_reclaimed: float
+    energy_out: float
     energy_wasted: float
     built: float
     lost: float
@@ -54,6 +56,8 @@ def player_totals(stats: PlayerGameStats, end: int) -> Totals:
         mass_out=resources["massout"]["total"],
         mass_wasted=resources["massout"]["excess"],
         energy_in=resources["energyin"]["total"],
+        energy_reclaimed=resources["energyin"]["reclaimed"],
+        energy_out=resources["energyout"]["total"],
         energy_wasted=resources["energyout"]["excess"],
         built=general["built"]["count"],
         lost=general["lost"]["count"],
@@ -119,7 +123,7 @@ COLUMNS = (
         lambda t: t.mass_in, short, lambda t: f"{t.mass_in:,.0f} mass",
     ),
     Column(
-        "Reclaim", "Share of collected mass",
+        "Mass reclaim", "Share of collected mass",
         lambda t: share(t.mass_reclaimed, t.mass_in), percent,
         lambda t: f"{t.mass_reclaimed:,.0f} of {t.mass_in:,.0f} mass reclaimed",
         stacked=False,
@@ -137,6 +141,16 @@ COLUMNS = (
     Column(
         "Energy collected", "Produced and reclaimed",
         lambda t: t.energy_in, short, lambda t: f"{t.energy_in:,.0f} energy",
+    ),
+    Column(
+        "Energy reclaim", "Share of collected energy",
+        lambda t: share(t.energy_reclaimed, t.energy_in), percent,
+        lambda t: f"{t.energy_reclaimed:,.0f} of {t.energy_in:,.0f} energy reclaimed",
+        stacked=False,
+    ),
+    Column(
+        "Energy spent", "",
+        lambda t: t.energy_out, short, lambda t: f"{t.energy_out:,.0f} energy",
     ),
     Column(
         "Energy wasted", "Share of collected energy",
