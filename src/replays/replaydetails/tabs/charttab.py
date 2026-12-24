@@ -254,7 +254,7 @@ class ChartsTab(QWidget):
         return round((minute - 0.5) * WINDOW)
 
     def show_minute(self, start: int, force: bool = False) -> None:
-        start = max(0, min(start, self.replay.ticks - WINDOW))
+        start = max(0, min(start, self.replay.ticks - WINDOW + 1))
         if start == self.shown_start and not force:
             return
         self.shown_start = start
