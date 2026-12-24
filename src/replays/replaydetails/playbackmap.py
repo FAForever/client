@@ -105,7 +105,7 @@ class PlaybackMap(QWidget):
         self.play.setChecked(False)
         size = replay.map_pixel_size()
         self.map_size = (float(size.width()), float(size.height()))
-        self.time.setRange(0, replay.ticks // 10)
+        self.time.setRange(0, -(-replay.ticks // 10))
         self.time.setValue(at // 10)
         self.viewbox.setRange(QRectF(0, 0, *self.map_size), padding=0.02)
 
