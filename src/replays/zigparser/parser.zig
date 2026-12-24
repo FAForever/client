@@ -778,7 +778,15 @@ pub const Parser = struct {
                     tie = true;
                 }
             }
-            if (tie) continue;
+            if (tie) {
+                const explained = for (group) |checksum| {
+                    if (failing_since[checksum.source] != null) break true;
+                } else false;
+                if (!explained) {
+                    for (group) |checksum| failing_since[checksum.source] = checksum.tick;
+                }
+                continue;
+            }
             for (group) |checksum| {
                 if (std.mem.eql(u8, &checksum.digest, majority)) {
                     failing_since[checksum.source] = null;
