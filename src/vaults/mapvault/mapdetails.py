@@ -1,5 +1,6 @@
 import os
 import shutil
+from functools import partial
 
 from PyQt6.QtNetwork import QNetworkReply
 from PyQt6.QtWidgets import QLabel
@@ -74,8 +75,7 @@ class MapDetailsWidget(DetailsWidget[Map]):
             return
         folder = maps.folderForMap(self.item_version.folder_name)
         assert folder is not None
-        pixmap = create_largest_preview(self.screen(), folder)
-        dialog = MapPreviewDialog(pixmap, self)
+        dialog = MapPreviewDialog(partial(create_largest_preview, self.screen(), folder), self)
         dialog.exec()
 
     def is_installed(self) -> bool:

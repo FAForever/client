@@ -1,3 +1,4 @@
+from functools import partial
 from typing import cast
 
 from PyQt6.QtCore import QEvent
@@ -413,8 +414,8 @@ class GamePanelWidget(QWidget):
     def show_large_map_preview(self) -> None:
         if self.game is None or (map_folder := fa.maps.folderForMap(self.game.mapname)) is None:
             return
-        pixmap = create_largest_preview(self.screen(), map_folder)
-        preview_dialog = MapPreviewDialog(pixmap, cast(QWidget, self.parent()))
+        render = partial(create_largest_preview, self.screen(), map_folder)
+        preview_dialog = MapPreviewDialog(render, cast(QWidget, self.parent()))
         preview_dialog.exec()
         preview_dialog.deleteLater()
 

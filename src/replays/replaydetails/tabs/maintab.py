@@ -21,6 +21,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE."""
 
 import os
+from functools import partial
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtCore import QUrl
@@ -137,7 +138,7 @@ class ReplayInfoTab(QWidget):
     def on_map_clicked(self, event: QMouseEvent) -> None:
         event.accept()
         scale = largest_preview_scale(self.screen())
-        preview_dialog = MapPreviewDialog(self.map_preview_pixmap(scale=scale))
+        preview_dialog = MapPreviewDialog(partial(self.map_preview_pixmap, scale=scale))
         preview_dialog.exec()
         preview_dialog.deleteLater()
 
@@ -161,7 +162,7 @@ class ReplayInfoTab(QWidget):
         self.update_get_map_button()
         self.map_obtained.emit(self.replay)
 
-    def map_preview_pixmap(self, *, scale: int = 1) -> QPixmap:
+    def map_preview_pixmap(self, *, scale: int = 1, hillshade: bool = False) -> QPixmap:
         nomap = QPixmap(os.path.join(util.COMMON_DIR, "games", "unknown_map.png"))
         folder_path = folderForMap(self.replay.map_folder_name())
         if folder_path is None or not os.path.exists(folder_path):
@@ -173,4 +174,4 @@ class ReplayInfoTab(QWidget):
         }
         for army in armies.values():
             army["hexcolor"] = army_color(army)
-        return create_large_preview(folder_path, armies, scale=scale)
+        return create_large_preview(folder_path, armies, scale=scale, hillshade=hillshade)

@@ -3,11 +3,15 @@ import logging
 import os
 import struct
 
+from PyQt6.QtCore import QRectF
 from PyQt6.QtGui import QImage
+from PyQt6.QtGui import QPainter
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtGui import QScreen
+lazy import numpy as np
 
 from src.fa.maps_._preview import add_markers
+from src.fa.maps_.heightmap import read_heightmap
 from src.fa.maps_.map_utils import get_dds_file
 from src.fa.maps_.map_utils import get_scmap_file
 from src.fa.maps_.mapdata import MapData
@@ -68,6 +72,7 @@ def create_large_preview(
         armies: dict[str, dict[str, str | float]] | None = None,
         *,
         scale: int = 1,
+        hillshade: bool = False,
 ) -> QPixmap:
     scmap = get_scmap_file(mapdir)
     assert scmap is not None
@@ -82,6 +87,11 @@ def create_large_preview(
     except Exception as e:
         logger.warning("Could not extract map data %s", e)
         return QPixmap()
+    if hillshade:
+        try:
+            add_hillshade(mapdata.image, read_heightmap(scmap))
+        except (OSError, ValueError, struct.error) as e:
+            logger.warning("Could not add hillshade to map preview: %s", e)
     add_markers(mapdir, mapdata, armies, scale=scale)
     return QPixmap(mapdata.image)
 
@@ -90,8 +100,11 @@ def create_largest_preview(
         screen: QScreen | None,
         mapdir: str,
         armies: dict | None = None,
+        *,
+        hillshade: bool = False,
 ) -> QPixmap:
-    return create_large_preview(mapdir, armies=armies, scale=largest_preview_scale(screen))
+    scale = largest_preview_scale(screen)
+    return create_large_preview(mapdir, armies=armies, scale=scale, hillshade=hillshade)
 
 
 def largest_preview_scale(screen: QScreen | None) -> int:
@@ -99,3 +112,20 @@ def largest_preview_scale(screen: QScreen | None) -> int:
         return 2
     size = screen.availableSize()
     return min(size.height() // 256, 4)
+
+
+def add_hillshade(image: QImage, heights: np.ndarray) -> None:
+    step = max(1, heights.shape[1] // image.width())
+    dy, dx = np.gradient(heights[::step, ::step], step)
+    # unit vector towards the light: north-west, 45 degrees above the horizon
+    lx, ly, lz = -0.5, -0.5, 0.5 ** 0.5
+    # flat terrain gives 0, so it stays neutral gray, which overlay mode leaves untouched
+    shade = (lz - lx * dx - ly * dy) / np.sqrt(dx * dx + dy * dy + 1) - lz
+    gray = np.ascontiguousarray(np.clip(128 + 255 * shade, 0, 255), dtype=np.uint8)
+    h, w = gray.shape
+    shade_image = QImage(gray.data, w, h, w, QImage.Format.Format_Grayscale8)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Overlay)
+    painter.drawImage(QRectF(image.rect()), shade_image)
+    painter.end()

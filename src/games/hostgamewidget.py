@@ -229,8 +229,7 @@ class HostGameWidget(QDialog):
         map_path = maps.folderForMap(map_info["folder_name"])
         if map_path is None:
             return
-        pixmap = create_largest_preview(self.screen(), map_path)
-        dialog = MapPreviewDialog(pixmap, self)
+        dialog = MapPreviewDialog(partial(create_largest_preview, self.screen(), map_path), self)
         dialog.exec()
         dialog.deleteLater()
 
