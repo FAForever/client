@@ -1,8 +1,6 @@
 import time
 from bisect import bisect_left
 from collections.abc import Callable
-from collections.abc import Hashable
-from collections.abc import Iterable
 from enum import Enum
 from enum import IntEnum
 from typing import TYPE_CHECKING
@@ -13,12 +11,12 @@ from typing import Self
 from PyQt6 import QtCore
 from PyQt6 import QtGui
 from PyQt6 import QtWidgets
+from PyQt6.QtCore import QAbstractListModel
 from PyQt6.QtCore import QModelIndex
 from PyQt6.QtCore import QObject
 from PyQt6.QtCore import QPoint
 from PyQt6.QtCore import QRect
 from PyQt6.QtCore import QSize
-from PyQt6.QtCore import QSortFilterProxyModel
 from PyQt6.QtCore import Qt
 from PyQt6.QtCore import QTimer
 from PyQt6.QtCore import pyqtSignal
@@ -35,14 +33,15 @@ from src.chat.gameinfo import SensitiveMapInfoChecker
 from src.client.playercolors import PlayerColors
 from src.client.user import User
 from src.client.user import UserRelationModel
+from src.client.user import UserRelationTrackers
 from src.downloadManager import CachedImageDownloader
 from src.fa import maps
 from src.model.chat.channel import Channel
 from src.model.chat.channelchatter import ChannelChatter
 from src.model.game import GameState
+from src.model.playerset import Playerset
 from src.model.rating import RatingType
 from src.qt.itemviews.styleditemdelegate import StyledItemDelegate
-from src.qt.models.qtlistmodel import QtListModel
 from src.user_notes.dialogs import note_icon
 from src.user_notes.notes import UserNotes
 from src.util.theme import ThemeSet
@@ -51,10 +50,33 @@ if TYPE_CHECKING:
     from src.client.chat_config import ChatConfig
 
 
-class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
+class ChatterRow:
+    __slots__ = ("cc", "key", "item")
+
+    def __init__(self, cc: ChannelChatter, key: ChatterSortKey) -> None:
+        self.cc = cc
+        self.key = key
+        self.item: ChatterModelItem | None = None
+
+
+type ChatterListRow = ChatterRow | ChatterGroupItem
+
+
+def _row_key(row: ChatterListRow) -> ChatterSortKey:
+    return row.key
+
+
+def _find(rows: list[ChatterListRow], row: ChatterListRow) -> int | None:
+    i = bisect_left(rows, row.key, key=_row_key)
+    return i if i < len(rows) and rows[i] is row else None
+
+
+class ChatterModel(QAbstractListModel):
     """
-    Keeps rows sorted, so that the filter model on top doesn't have to:
-    sorting there makes every filter change re-sort all the matching rows
+    Keeps all rows sorted by group and name, and shows the subsequence that passes the
+    name filter and isn't in a collapsed group. A collapsed group is a contiguous block,
+    so collapsing and expanding moves whole ranges, without a per-row filter pass.
+    Items for the view are created only for rows that get drawn.
     """
 
     MAX_SINGLE_INSERTS = 100
@@ -67,35 +89,101 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
         channel: Channel,
         item_builder: Callable[[ChannelChatter], ChatterModelItem],
         sorter: ChatterSorter,
+        relation_trackers: UserRelationTrackers,
+        playerset: Playerset,
+        chat_config: ChatConfig,
     ) -> None:
-        super().__init__(item_builder)
+        super().__init__()
         self._channel = channel
+        self._item_builder = item_builder
         self._sorter = sorter
-        self._sorter.changed.connect(self._resort)
-        self._keys: dict[ChatterListItem, ChatterSortKey] = {}
-        self._groups: dict[ChatterGroupKey, ChatterGroupItem] = {}
+        self._players = playerset
+        self._chat_config = chat_config
 
-        self._pending: dict[Hashable, ChannelChatter] = {}
-        self._staged: set[ChatterModelItem] = set()
+        self._rows: list[ChatterListRow] = []
+        self._shown: list[ChatterListRow] = []
+        self._by_cc: dict[int, ChatterRow] = {}
+        self._groups: dict[ChatterGroupKey, ChatterGroupItem] = {}
+        self._filter = ""
+        self._collapsed = set(chat_config.collapsed_chatter_groups)
+
+        self._pending: dict[int, ChannelChatter] = {}
+        self._staged: set[ChatterRow] = set()
         self._loading = False
         self._held = False
         self._pending_timer = QTimer(self)
         self._pending_timer.setSingleShot(True)
         self._pending_timer.timeout.connect(self._add_pending)
 
+        self._sorter.changed.connect(self._resort)
         self._channel.added_chatter.connect(self.add_chatter)
         self._channel.removed_chatter.connect(self.remove_chatter)
+        self._channel.chatter_updated.connect(self._at_cc_updated)
+        relation_trackers.chatters.updated.connect(self._at_chatter_relation_updated)
+        relation_trackers.players.updated.connect(self._at_player_relation_updated)
+        chat_config.updated.connect(self._at_chat_config_updated)
 
-        self._add_items(self._channel.chatters.values())
+        self._insert_rows([self._new_row(cc) for cc in self._channel.chatters.values()])
 
     @classmethod
-    def build(cls, channel: Channel, sorter: ChatterSorter, **kwargs: Any) -> Self:
+    def build(
+        cls,
+        channel: Channel,
+        sorter: ChatterSorter,
+        relation_trackers: UserRelationTrackers,
+        playerset: Playerset,
+        chat_config: ChatConfig,
+        **kwargs: Any,
+    ) -> Self:
         builder = ChatterModelItem.builder(**kwargs)
-        return cls(channel, builder, sorter)
+        return cls(channel, builder, sorter, relation_trackers, playerset, chat_config)
 
-    def add_chatter(self, chatter: ChannelChatter) -> None:
-        self._pending[id(chatter)] = chatter
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self._shown)
+
+    def data(
+        self,
+        index: QModelIndex,
+        role: int = Qt.ItemDataRole.DisplayRole,
+    ) -> ChatterModelItem | ChatterGroupItem | None:
+        if role != Qt.ItemDataRole.DisplayRole or not index.isValid():
+            return None
+        if index.row() >= len(self._shown):
+            return None
+        row = self._shown[index.row()]
+        if isinstance(row, ChatterGroupItem):
+            return row
+        if row.item is None:
+            row.item = self._item_builder(row.cc)
+            row.item.updated.connect(self._at_item_updated)
+        return row.item
+
+    def set_filter_text(self, text: str) -> None:
+        text = text.lower()
+        if text != self._filter:
+            self._filter = text
+            self._reset_shown()
+
+    def invalidate_items(self) -> None:
+        if self._shown:
+            self.dataChanged.emit(self.index(0), self.index(len(self._shown) - 1))
+
+    def add_chatter(self, cc: ChannelChatter) -> None:
+        self._pending[id(cc)] = cc
         self._pending_timer.start()
+
+    def remove_chatter(self, cc: ChannelChatter) -> None:
+        if self._pending.pop(id(cc), None) is not None:
+            return
+        if (row := self._by_cc.pop(id(cc), None)) is None:
+            return
+        if row.item is not None:
+            row.item.updated.disconnect(self._at_item_updated)
+            row.item = None
+        if row in self._staged:
+            self._staged.remove(row)
+        else:
+            self._remove_row(row)
 
     def set_held(self, held: bool) -> None:
         self._held = held
@@ -107,11 +195,15 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
             self._loading = value
             self.loading_changed.emit(value)
 
+    def _new_row(self, cc: ChannelChatter) -> ChatterRow:
+        row = self._by_cc[id(cc)] = ChatterRow(cc, self._sorter.key(cc))
+        return row
+
     def _add_pending(self) -> None:
         deadline = time.perf_counter() + self.BUILD_BUDGET
         while self._pending and time.perf_counter() < deadline:
             _, cc = self._pending.popitem()
-            self._staged.add(self._build_item(cc))
+            self._staged.add(self._new_row(cc))
         if self._pending:
             self._set_loading(True)
             self._pending_timer.start()
@@ -121,38 +213,42 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
                 self._set_loading(True)
             return
         staged, self._staged = self._staged, set()
-        self._insert_items(staged)
+        self._insert_rows(list(staged))
         self._set_loading(False)
 
-    def remove_chatter(self, chatter: ChannelChatter) -> None:
-        if self._pending.pop(id(chatter), None) is None:
-            self._remove_item(id(chatter))
+    def _accepts(self, row: ChatterListRow) -> bool:
+        if isinstance(row, ChatterGroupItem):
+            return not self._filter
+        if self._filter:
+            return self._filter in ChatterFormat.chatter_name(row.cc.chatter).lower()
+        gkey = row.key.group_key
+        return gkey is None or gkey.group not in self._collapsed
 
-    def clear_chatters(self) -> None:
-        self._pending.clear()
-        self._clear_items()
+    def _compute_shown(self) -> list[ChatterListRow]:
+        if self._filter:
+            return [row for row in self._rows if self._accepts(row)]
+        collapsed = sorted(
+            (h for h in self._groups.values() if h.group in self._collapsed), key=_row_key,
+        )
+        shown: list[ChatterListRow] = []
+        start = 0
+        for header in collapsed:
+            i = _find(self._rows, header)
+            shown.extend(self._rows[start:i + 1])
+            start = i + 1 + header.count
+        shown.extend(self._rows[start:])
+        return shown
 
-    def invalidate_items(self) -> None:
-        start = self.index(0)
-        end = self.index(len(self._itemlist) - 1)
-        self.dataChanged.emit(start, end)
-
-    def _row(self, item: ChatterListItem) -> int:
-        return bisect_left(self._itemlist, self._keys[item], key=self._keys.__getitem__)
-
-    def item_at(self, row: int) -> ChatterListItem:
-        return self._itemlist[row]
-
-    def group_of(self, item: ChatterModelItem) -> ChatterGroup | None:
-        gkey = self._keys[item].group_key
-        return None if gkey is None else gkey.group
+    def _reset_shown(self) -> None:
+        self.beginResetModel()
+        self._shown = self._compute_shown()
+        self.endResetModel()
 
     def _join_group(self, key: ChatterSortKey) -> ChatterGroupItem | None:
         if (gkey := key.group_key) is None:
             return None
         if (header := self._groups.get(gkey)) is None:
-            header = self._groups[gkey] = ChatterGroupItem(gkey.group)
-            self._keys[header] = gkey.header_sort_key()
+            header = self._groups[gkey] = ChatterGroupItem(gkey.group, gkey.header_sort_key())
         header.count += 1
         return header
 
@@ -162,122 +258,151 @@ class ChatterModel(QtListModel[ChannelChatter, ChatterModelItem]):
         header = self._groups[gkey]
         header.count -= 1
         if header.count > 0:
-            self._header_changed(header)
+            self._row_changed(header)
             return
-        self._take_row(self._row(header))
+        self._take(header)
         del self._groups[gkey]
-        del self._keys[header]
 
-    def _header_changed(self, header: ChatterGroupItem) -> None:
-        index = self.index(self._row(header), 0)
-        self.dataChanged.emit(index, index)
+    def _row_changed(self, row: ChatterListRow) -> None:
+        if (i := _find(self._shown, row)) is not None:
+            index = self.index(i, 0)
+            self.dataChanged.emit(index, index)
 
-    def _build_item(self, cc: ChannelChatter) -> ChatterModelItem:
-        assert id(cc) not in self._items
-        item = self._item_builder(cc)
-        item.updated.connect(self._at_item_updated)
-        self._items[id(cc)] = item
-        self._keys[item] = self._sorter.key(item)
-        return item
-
-    def _add_items(self, chatters: Iterable[ChannelChatter]) -> None:
-        self._insert_items([self._build_item(cc) for cc in chatters])
-
-    def _insert_items(self, items: Iterable[ChatterModelItem]) -> None:
-        new: list[ChatterListItem] = []
+    def _insert_rows(self, rows: list[ChatterRow]) -> None:
+        new: list[ChatterListRow] = []
         headers: set[ChatterGroupItem] = set()
-        for item in items:
-            new.append(item)
-            if (header := self._join_group(self._keys[item])) is not None:
+        for row in rows:
+            new.append(row)
+            if (header := self._join_group(row.key)) is not None:
                 headers.add(header)
                 if header.count == 1:
                     new.append(header)
         if not new:
             return
-        if not self._itemlist or len(new) > self.MAX_SINGLE_INSERTS:
-            self.beginResetModel()
-            self._itemlist = sorted(self._itemlist + new, key=self._keys.__getitem__)
-            self.endResetModel()
-        else:
-            for item in new:
-                self._insert_row(item)
-            for header in headers:
-                self._header_changed(header)
+        if not self._rows or len(new) > self.MAX_SINGLE_INSERTS:
+            self._rows = sorted(self._rows + new, key=_row_key)
+            self._reset_shown()
+            return
+        for row in new:
+            self._insert(row)
+        for header in headers:
+            self._row_changed(header)
 
-    def _insert_row(self, item: ChatterListItem) -> None:
-        row = self._row(item)
-        self.beginInsertRows(QModelIndex(), row, row)
-        self._itemlist.insert(row, item)
+    def _insert(self, row: ChatterListRow) -> None:
+        self._rows.insert(bisect_left(self._rows, row.key, key=_row_key), row)
+        if self._accepts(row):
+            self._show(row)
+
+    def _show(self, row: ChatterListRow) -> None:
+        i = bisect_left(self._shown, row.key, key=_row_key)
+        self.beginInsertRows(QModelIndex(), i, i)
+        self._shown.insert(i, row)
         self.endInsertRows()
 
-    def _take_row(self, row: int) -> None:
-        self.beginRemoveRows(QModelIndex(), row, row)
-        del self._itemlist[row]
+    def _hide(self, i: int) -> None:
+        self.beginRemoveRows(QModelIndex(), i, i)
+        del self._shown[i]
         self.endRemoveRows()
 
-    def _remove_item(self, id_: Hashable) -> None:
-        item = self._items.pop(id_)
-        item.updated.disconnect(self._at_item_updated)
-        if item in self._staged:
-            self._staged.remove(item)
-            del self._keys[item]
-            return
-        self._take_row(self._row(item))
-        self._leave_group(self._keys.pop(item))
+    def _take(self, row: ChatterListRow) -> None:
+        del self._rows[_find(self._rows, row)]
+        if (i := _find(self._shown, row)) is not None:
+            self._hide(i)
 
-    def _clear_items(self) -> None:
-        for item in self._staged:
-            item.updated.disconnect(self._at_item_updated)
-        self._items = {k: v for k, v in self._items.items() if v not in self._staged}
-        self._staged.clear()
-        if self._itemlist:
-            super()._clear_items()
-        self._keys.clear()
-        self._groups.clear()
+    def _add_row(self, row: ChatterRow) -> None:
+        if (header := self._join_group(row.key)) is not None:
+            if header.count == 1:
+                self._insert(header)
+            else:
+                self._row_changed(header)
+        self._insert(row)
 
-    def _at_item_updated(self, item: ChatterModelItem) -> None:
-        if item not in self._keys:
+    def _remove_row(self, row: ChatterRow) -> None:
+        self._take(row)
+        self._leave_group(row.key)
+
+    def _update_row(self, row: ChatterRow) -> None:
+        if row.item is not None:
+            row.item.sync()
+        key = self._sorter.key(row.cc)
+        if row in self._staged:
+            row.key = key
             return
-        if item in self._staged:
-            self._keys[item] = self._sorter.key(item)
-            return
-        row = self._row(item)
-        old_key = self._keys[item]
-        key = self._keys[item] = self._sorter.key(item)
-        items = self._itemlist
-        regrouped = old_key.group_key != key.group_key
+        i = _find(self._rows, row)
+        rows = self._rows
         if (
-            regrouped
-            or (row > 0 and key < self._keys[items[row - 1]])
-            or (row + 1 < len(items) and self._keys[items[row + 1]] < key)
+            key.group_key != row.key.group_key
+            or (i > 0 and key < rows[i - 1].key)
+            or (i + 1 < len(rows) and rows[i + 1].key < key)
         ):
-            # remove and insert rather than move, which the filter model
-            # handles as a layout change and re-filters every row
-            self._take_row(row)
-            if regrouped:
-                self._leave_group(old_key)
-                if (header := self._join_group(key)) is not None:
-                    if header.count == 1:
-                        self._insert_row(header)
-                    else:
-                        self._header_changed(header)
-            self._insert_row(item)
+            # remove and insert rather than move, so that views don't relayout every row
+            self._remove_row(row)
+            row.key = key
+            self._add_row(row)
+            return
+        shown_at = _find(self._shown, row)
+        row.key = key
+        if not self._accepts(row):
+            if shown_at is not None:
+                self._hide(shown_at)
+        elif shown_at is None:
+            self._show(row)
         else:
-            index = self.index(row, 0)
+            index = self.index(shown_at, 0)
             self.dataChanged.emit(index, index)
 
+    def _at_cc_updated(self, cc: ChannelChatter) -> None:
+        if (row := self._by_cc.get(id(cc))) is not None:
+            self._update_row(row)
+
+    def _at_chatter_relation_updated(self, name: str) -> None:
+        if (cc := self._channel.chatters.get((self._channel.id_key, name))) is not None:
+            self._at_cc_updated(cc)
+
+    def _at_player_relation_updated(self, pid: int) -> None:
+        if (player := self._players.get(pid)) is not None:
+            self._at_chatter_relation_updated(player.login)
+
+    def _at_item_updated(self, item: ChatterModelItem) -> None:
+        row = self._by_cc.get(id(item.cc))
+        if row is not None and row.item is item:
+            self._row_changed(row)
+
+    def _at_chat_config_updated(self, setting: str) -> None:
+        if setting != "collapsed_chatter_groups":
+            return
+        new = set(self._chat_config.collapsed_chatter_groups)
+        changed = new ^ self._collapsed
+        self._collapsed = new
+        for header in [h for h in self._groups.values() if h.group in changed]:
+            if self._filter or (j := _find(self._shown, header)) is None:
+                continue
+            start, end = j + 1, j + header.count
+            if header.group in new:
+                self.beginRemoveRows(QModelIndex(), start, end)
+                del self._shown[start:end + 1]
+                self.endRemoveRows()
+            else:
+                i = _find(self._rows, header)
+                self.beginInsertRows(QModelIndex(), start, end)
+                self._shown[start:start] = self._rows[i + 1:i + 1 + header.count]
+                self.endInsertRows()
+            self._row_changed(header)
+
     def _resort(self) -> None:
-        self._staged.clear()
-        self.beginResetModel()
-        self._keys.clear()
         self._groups.clear()
-        self._itemlist = list(self._items.values())
-        for item in self._items.values():
-            key = self._keys[item] = self._sorter.key(item)
-            if (header := self._join_group(key)) is not None and header.count == 1:
-                self._itemlist.append(header)
-        self._itemlist.sort(key=self._keys.__getitem__)
-        self.endResetModel()
+        for row in self._staged:
+            row.key = self._sorter.key(row.cc)
+        rows: list[ChatterListRow] = []
+        for row in self._by_cc.values():
+            if row in self._staged:
+                continue
+            row.key = self._sorter.key(row.cc)
+            rows.append(row)
+            if (header := self._join_group(row.key)) is not None and header.count == 1:
+                rows.append(header)
+        self._rows = sorted(rows, key=_row_key)
+        self._reset_shown()
 
 
 class ChatterRank(IntEnum):
@@ -334,9 +459,6 @@ class ChatterSortKey(NamedTuple):
         return ChatterGroupKey(away=False, rank=self.rank)
 
 
-type ChatterListItem = ChatterModelItem | ChatterGroupItem
-
-
 class ChatterSorter(QObject):
     changed = pyqtSignal()
 
@@ -363,10 +485,10 @@ class ChatterSorter(QObject):
     ) -> Self:
         return cls(me, user_relations, chat_config)
 
-    def key(self, item: ChatterModelItem) -> ChatterSortKey:
-        chatter = item.chatter
+    def key(self, cc: ChannelChatter) -> ChatterSortKey:
+        chatter = cc.chatter
         name = chatter.name
-        rank = self._get_user_rank(item)
+        rank = self._get_user_rank(cc)
         return ChatterSortKey(
             away=chatter.away and rank != ChatterRank.ME,
             rank=rank,
@@ -374,15 +496,16 @@ class ChatterSorter(QObject):
             name=name,
         )
 
-    def _get_user_rank(self, item):
-        name = item.chatter.name
+    def _get_user_rank(self, cc: ChannelChatter) -> ChatterRank:
+        name = cc.chatter.name
         if name == self._me.login:
             return ChatterRank.ME
-        pid = item.player.id if item.player is not None else None
+        player = cc.chatter.player
+        pid = player.id if player is not None else None
         is_friend = self._user_relations.is_friend(pid, name)
         if self._chat_config.friendsontop and is_friend:
             return ChatterRank.FRIEND_ON_TOP
-        if item.cc.is_mod():
+        if cc.is_mod():
             return ChatterRank.ELEVATED
         if is_friend:
             return ChatterRank.FRIEND
@@ -392,45 +515,13 @@ class ChatterSorter(QObject):
             return ChatterRank.FOE
         if self._user_relations.is_chatterbox(pid, name):
             return ChatterRank.CHATTERBOX
-        if item.player is not None:
+        if player is not None:
             return ChatterRank.USER
         return ChatterRank.NONPLAYER
 
     def _check_sort_changed(self, option):
         if option == "friendsontop":
             self.changed.emit()
-
-
-class ChatterFilterModel(QSortFilterProxyModel):
-    def __init__(self, model: ChatterModel, chat_config: ChatConfig) -> None:
-        QSortFilterProxyModel.__init__(self)
-        self.setSourceModel(model)
-        self._chat_config = chat_config
-        self._chat_config.updated.connect(self._at_chat_config_updated)
-
-    @classmethod
-    def build(cls, model: ChatterModel, chat_config: ChatConfig, **kwargs: Any) -> Self:
-        return cls(model, chat_config)
-
-    def _at_chat_config_updated(self, setting: str) -> None:
-        if setting == "collapsed_chatter_groups":
-            self.beginFilterChange()
-            self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
-
-    def filterAcceptsRow(self, row: int, parent: QtCore.QModelIndex) -> bool:
-        source = self.sourceModel()
-        if parent.isValid() or row >= source.rowCount():
-            return False
-        data = source.item_at(row)
-        regex = self.filterRegularExpression()
-        if isinstance(data, ChatterGroupItem):
-            return not regex.pattern()
-        if regex.pattern():
-            return regex.match(ChatterFormat.chatter_name(data.chatter)).hasMatch()
-        return source.group_of(data) not in self._chat_config.collapsed_chatter_groups
-
-    def invalidate_items(self):
-        self.sourceModel().invalidate_items()
 
 
 # TODO - place in some separate file?

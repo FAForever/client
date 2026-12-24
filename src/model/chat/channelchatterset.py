@@ -61,7 +61,7 @@ class ChannelChatterRelation:
         _transaction: ModelTransaction = ModelTransaction(),
     ) -> None:
         cc.channel.add_chatter(cc, _transaction=_transaction)
-        cc.chatter.add_channel(cc, _transaction=_transaction)
+        cc.chatter.add_channel(cc)
 
     def _removed_cc(
         self,
@@ -69,7 +69,7 @@ class ChannelChatterRelation:
         _transaction: ModelTransaction = ModelTransaction(),
     ) -> None:
         cc.channel.remove_chatter(cc, _transaction=_transaction)
-        cc.chatter.remove_channel(cc, _transaction=_transaction)
+        cc.chatter.remove_channel(cc)
 
     def _removed_chatter(
         self,

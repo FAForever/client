@@ -1,8 +1,5 @@
 from enum import Enum
-
-from PyQt6.QtCore import QObject
-
-from src.qt.models.qtlistmodel import QtListModelItem
+from typing import Any
 
 
 class ChatterGroup(Enum):
@@ -16,11 +13,10 @@ class ChatterGroup(Enum):
     AWAY = "Away"
 
 
-class ChatterGroupItem(QtListModelItem):
-    def __init__(self, group: ChatterGroup) -> None:
-        QObject.__init__(self)
-        self.group = group
-        self.count = 0
+class ChatterGroupItem:
+    __slots__ = ("group", "key", "count")
 
-    def tooltip(self) -> None:
-        return None
+    def __init__(self, group: ChatterGroup, key: Any) -> None:
+        self.group = group
+        self.key = key
+        self.count = 0

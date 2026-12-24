@@ -1,3 +1,5 @@
+from PyQt6.QtCore import pyqtSignal
+
 from src.model.modelitemset import ModelItemSet
 from src.model.player import Player
 from src.model.transaction import ModelTransaction
@@ -5,6 +7,8 @@ from src.model.transaction import transactional
 
 
 class Playerset(ModelItemSet[int, Player]):
+    player_updated = pyqtSignal(object)
+
     def __init__(self) -> None:
         super().__init__()
         # Login -> Player map
@@ -31,6 +35,7 @@ class Playerset(ModelItemSet[int, Player]):
     ) -> None:
         super().set_item(key, value, _transaction=_transaction)
         self._logins[value.login] = value
+        value.updated.connect(self._at_player_updated)
         self.emit_added(value, _transaction)
 
     @transactional
@@ -39,7 +44,11 @@ class Playerset(ModelItemSet[int, Player]):
         if player is None:
             return
         del self._logins[player.login]
+        player.updated.disconnect(self._at_player_updated)
         self.emit_removed(player, _transaction)
+
+    def _at_player_updated(self, player: Player, old: Player) -> None:
+        self.player_updated.emit(player)
 
     def __delitem__(self, item: int, /) -> None:
         # CAVEAT: use only as an entry point for model changes.

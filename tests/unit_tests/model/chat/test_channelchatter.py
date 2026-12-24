@@ -1,3 +1,5 @@
+from unittest import mock
+
 import pytest
 
 from src.model.chat.channelchatter import ChannelChatter
@@ -21,19 +23,11 @@ def test_id_is_tuple_of_channel_chatter_ids(channel, chatter):
     assert cc.id_key == (channel.id_key, chatter.id_key)
 
 
-def test_setting_elevation(channel, chatter, mocker):
-    old_el = ""
-    new_el = "~"
+def test_setting_elevation_notifies_channel(chatter):
+    channel = mock.Mock(spec_set=["id_key", "chatter_updated"])
+    cc = ChannelChatter(channel, chatter, "")
 
-    def check_update(new, old):
-        assert new.elevation == new_el
-        assert old.elevation == old_el
+    cc.set_elevation("~")
 
-    cc = ChannelChatter(channel, chatter, old_el)
-
-    call = mocker.Mock()
-    cc.updated.connect(call)
-    cc.updated.connect(check_update)
-    cc.set_elevation(new_el)
-
-    assert call.called
+    assert cc.elevation == "~"
+    channel.chatter_updated.emit.assert_called_once_with(cc)

@@ -361,9 +361,7 @@ class ChatController(QObject):
     def _at_chatter_renamed(self, old, new):
         if (hidden := self._hidden.pop(old, None)) is not None:
             self._hidden[new] = hidden
-        if old not in self._chatters:
-            return
-        self._chatters[old].update(name=new)
+        self._chatters.rename(old, new)
 
     def _at_new_chatter_elevation(self, cid, chatter, added, removed):
         def merged(old: str) -> str:
