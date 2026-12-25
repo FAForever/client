@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 from PyQt6.QtCore import QPointF
 from PyQt6.QtGui import QPixmap
+from PyQt6.QtWidgets import QApplication
 from PyQt6.QtWidgets import QWidget
 
 from src import config
@@ -130,7 +131,7 @@ def test_map_preview_opens_3d_directly(application, mocker, open_3d):
     exec_, open_view = open_3d(prefer_3d=True)
     parent = QWidget()
     show_map_preview(mocker.Mock(return_value=QPixmap(8, 8)), None, parent)
-    open_view.assert_called_once_with(parent.window().windowHandle())
+    open_view.assert_called_once_with(None)
     exec_.assert_not_called()
 
 
@@ -139,3 +140,12 @@ def test_map_preview_falls_back_to_2d(application, mocker, open_3d):
     show_map_preview(mocker.Mock(return_value=QPixmap(8, 8)), None)
     open_view.assert_called_once()
     exec_.assert_called_once()
+
+
+def test_map_preview_3d_belongs_to_open_modal_window(application, mocker, open_3d):
+    exec_, open_view = open_3d(prefer_3d=True)
+    modal = QWidget()
+    mocker.patch.object(QApplication, "activeModalWidget", return_value=modal)
+    show_map_preview(mocker.Mock(return_value=QPixmap(8, 8)), None, QWidget())
+    open_view.assert_called_once_with(modal.windowHandle())
+    exec_.assert_not_called()

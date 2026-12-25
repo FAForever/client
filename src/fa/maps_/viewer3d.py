@@ -466,12 +466,20 @@ class MapViewer3D(QQuickView):
             wrecks: list[Wreck] | None = None,
     ) -> None:
         super().__init__()
-        self.setTransientParent(transient_parent)
-        self.setFlags(
-            Qt.WindowType.Dialog
-            | Qt.WindowType.WindowTitleHint
-            | Qt.WindowType.WindowCloseButtonHint,
-        )
+        if transient_parent is not None:
+            self.setTransientParent(transient_parent)
+            self.setFlags(
+                Qt.WindowType.Dialog
+                | Qt.WindowType.WindowTitleHint
+                | Qt.WindowType.WindowCloseButtonHint,
+            )
+        else:
+            self.setFlags(
+                Qt.WindowType.Window
+                | Qt.WindowType.WindowTitleHint
+                | Qt.WindowType.WindowMinMaxButtonsHint
+                | Qt.WindowType.WindowCloseButtonHint,
+            )
         self.setTitle("Map Preview 3D")
         self.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
         self.resize(1200, 900)

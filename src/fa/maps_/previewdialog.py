@@ -11,6 +11,7 @@ from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtGui import QWindow
+from PyQt6.QtWidgets import QApplication
 from PyQt6.QtWidgets import QCheckBox
 from PyQt6.QtWidgets import QDialog
 from PyQt6.QtWidgets import QHBoxLayout
@@ -221,6 +222,32 @@ class MapPreviewDialog(QDialog):
 _dialogs_of_open_3d_views: set[MapPreviewDialog] = set()
 
 
+class _CloseViewWithWindow(QObject):
+    """Closes a dialog's 3D view when the window it was opened from closes."""
+
+    def __init__(self, dialog: MapPreviewDialog) -> None:
+        super().__init__(dialog)
+        self._dialog = dialog
+
+    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:
+        if (
+            event is not None
+            and event.type() == QEvent.Type.Hide
+            and not event.spontaneous()
+            and isinstance(watched, QWidget)
+            and not watched.isMinimized()
+        ):
+            self._dialog.close_3d_view()
+        return False
+
+
+def top_window(widget: QWidget) -> QWidget:
+    window = widget.window()
+    while (parent := window.parentWidget()) is not None:
+        window = parent.window()
+    return window
+
+
 def show_map_preview(
     render: Callable[..., QPixmap],
     mapdir: str | None,
@@ -228,10 +255,16 @@ def show_map_preview(
 ) -> None:
     if config.Settings.get(OPEN_3D_SETTING, False, type=bool):
         dialog = MapPreviewDialog(render, mapdir)
-        window = parent.window().windowHandle() if parent is not None else None
-        if dialog.open_3d_view(window) is None:
+        # a modal window blocks input to other windows, the view has to belong to it then;
+        # otherwise it's a window of its own, not kept above the client
+        modal = QApplication.activeModalWidget()
+        owner = modal or (top_window(parent) if parent is not None else None)
+        if dialog.open_3d_view(modal.windowHandle() if modal is not None else None) is None:
             _dialogs_of_open_3d_views.add(dialog)
             dialog.view_3d_closed.connect(lambda: _forget_dialog(dialog))
+            # an open view would keep the client running, or outlive its modal owner
+            if owner is not None:
+                owner.installEventFilter(_CloseViewWithWindow(dialog))
             return
         dialog.deleteLater()
     dialog = MapPreviewDialog(render, mapdir, parent)
