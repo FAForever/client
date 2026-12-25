@@ -30,6 +30,7 @@ MAX_GRID_SIZE = 257
 AXES_SETTING = "mapPreview/axes3d"
 HEIGHT_SCALE_SETTING = "mapPreview/heightScale3d"
 GRID_STEP_SETTING = "mapPreview/gridStep3d"
+FROM_WATER_SETTING = "mapPreview/heightsFromWater3d"
 LATTICE_COLUMNS = 12
 GRID_STEPS = (5, 10, 20, 25, 50, 100, 200)
 MAX_LATTICE_COLUMNS = 24
@@ -132,7 +133,13 @@ def every_nth(values: list[float], count: int) -> list[float]:
     return values[::math.ceil(len(values) / count)]
 
 
-def lattice(terrain: Terrain, height_scale: float, height_step: float | None = None) -> Lattice:
+def lattice(
+    terrain: Terrain,
+    height_scale: float,
+    height_step: float | None = None,
+    origin: float = 0,
+) -> Lattice:
+    # levels are counted from `origin`, which always lies on one of them
     heights = terrain.heights
     width, length = heights.shape[1] - 1, heights.shape[0] - 1
     low, high = float(heights.min()), float(heights.max())
@@ -141,11 +148,15 @@ def lattice(terrain: Terrain, height_scale: float, height_step: float | None = N
     if height_step is None:
         height_step = tick_step(max(width, length) / height_scale, LATTICE_COLUMNS)
     distance_step = height_step * height_scale
-    bottom = math.floor(low / height_step) * height_step
-    top = max(math.ceil(high / height_step) * height_step, bottom + height_step)
+    relative_bottom = math.floor((low - origin) / height_step) * height_step
+    relative_top = max(
+        math.ceil((high - origin) / height_step) * height_step,
+        relative_bottom + height_step,
+    )
+    bottom, top = origin + relative_bottom, origin + relative_top
 
     xs, zs = ticks(0, width, distance_step), ticks(0, length, distance_step)
-    levels = ticks(bottom, top, height_step)
+    levels = [origin + y for y in ticks(relative_bottom, relative_top, height_step)]
     edge_xs, edge_zs = sorted({*xs, width}), sorted({*zs, length})
     segments = []
     for y in levels:
@@ -160,7 +171,7 @@ def lattice(terrain: Terrain, height_scale: float, height_step: float | None = N
           for x in every_nth(xs, MAX_AXIS_LABELS)),
         *({"x": width + pad, "y": bottom, "z": z, "text": f"{z:g}"}
           for z in every_nth(zs, MAX_AXIS_LABELS)),
-        *({"x": -pad, "y": y, "z": length, "text": f"{y:g}"}
+        *({"x": -pad, "y": y, "z": length, "text": f"{y - origin:g}"}
           for y in every_nth(levels, MAX_AXIS_LABELS)),
     ]
     return Lattice(np.array(segments), labels, bottom, top)
@@ -170,6 +181,7 @@ class ViewerOptions(QObject):
     showAxesChanged = pyqtSignal()
     heightScaleChanged = pyqtSignal()
     gridStepChanged = pyqtSignal()
+    fromWaterChanged = pyqtSignal()
     latticeChanged = pyqtSignal()
 
     def __init__(
@@ -178,11 +190,13 @@ class ViewerOptions(QObject):
         show_axes: bool,
         height_scale: float,
         grid_step: float,
+        from_water: bool = False,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._terrain = terrain
         self._show_axes = show_axes
+        self._from_water = from_water and terrain.water_elevation is not None
         self._height_scale = height_scale
         self._grid_step = grid_step if grid_step in GRID_STEPS else 0
         self._fit_grid_step()
@@ -199,7 +213,9 @@ class ViewerOptions(QObject):
             self._grid_step = next(allowed, 0)
 
     def _build_lattice(self) -> Lattice:
-        result = lattice(self._terrain, self._height_scale, self._grid_step or None)
+        result = lattice(
+            self._terrain, self._height_scale, self._grid_step or None, self.heightOrigin,
+        )
         self._geometry.set_segments(result.segments)
         return result
 
@@ -231,6 +247,21 @@ class ViewerOptions(QObject):
             self.heightScaleChanged.emit()
             if grid_step != self._grid_step:
                 self.gridStepChanged.emit()
+
+    @pyqtProperty(bool, notify=fromWaterChanged)
+    def fromWater(self) -> bool:
+        return self._from_water
+
+    @fromWater.setter
+    def fromWater(self, value: bool) -> None:
+        if value != self._from_water and self._terrain.water_elevation is not None:
+            self._from_water = value
+            self._rebuild()
+            self.fromWaterChanged.emit()
+
+    @pyqtProperty(float, notify=fromWaterChanged)
+    def heightOrigin(self) -> float:
+        return self._terrain.water_elevation if self._from_water else 0.0
 
     @pyqtProperty(float, notify=gridStepChanged)
     def gridStep(self) -> float:
@@ -306,6 +337,7 @@ class MapViewer3D(QQuickView):
             config.Settings.get(AXES_SETTING, True, type=bool),
             config.Settings.get(HEIGHT_SCALE_SETTING, 2.0, type=float),
             config.Settings.get(GRID_STEP_SETTING, 0, type=float),
+            config.Settings.get(FROM_WATER_SETTING, False, type=bool),
             # destroyed with the window, after the scene that binds to it
             self,
         )
@@ -332,6 +364,7 @@ class MapViewer3D(QQuickView):
         config.Settings.set(AXES_SETTING, self.options.showAxes)
         config.Settings.set(HEIGHT_SCALE_SETTING, self.options.heightScale)
         config.Settings.set(GRID_STEP_SETTING, self.options.gridStep)
+        config.Settings.set(FROM_WATER_SETTING, self.options.fromWater)
 
     def loaded(self) -> bool:
         return self.status() == QQuickView.Status.Ready

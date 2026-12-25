@@ -7,6 +7,7 @@ from PyQt6.QtGui import QVector3D
 from src import config
 from src.fa.maps_.heightmap import Terrain
 from src.fa.maps_.viewer3d import AXES_SETTING
+from src.fa.maps_.viewer3d import FROM_WATER_SETTING
 from src.fa.maps_.viewer3d import GRID_STEP_SETTING
 from src.fa.maps_.viewer3d import HEIGHT_SCALE_SETTING
 from src.fa.maps_.viewer3d import MapViewer3D
@@ -140,6 +141,37 @@ def test_unknown_saved_grid_step_falls_back_to_auto(application):
     assert map_options(2, 7).gridStep == 0
 
 
+def test_lattice_counted_from_water():
+    heights = np.full((1025, 1025), 30, np.float32)
+    heights[0, 0] = 10
+    heights[100, 100] = 104
+    result = lattice(Terrain(heights, 24.0, (0, 1, 0)), 5, 20, origin=24.0)
+    assert lattice_labels(result, "height") == ["-20", "0", "20", "40", "60", "80"]
+    # the water surface is one of the levels
+    assert 24.0 in result.segments[:, :, 1]
+    assert (result.bottom, result.top) == (4.0, 104.0)
+
+
+def test_from_water_needs_water(application):
+    options = ViewerOptions(
+        Terrain(np.zeros((17, 17), np.float32), None, (0, 1, 0)), True, 1, 0, from_water=True,
+    )
+    assert options.fromWater is False
+    options.fromWater = True
+    assert options.fromWater is False
+    assert options.heightOrigin == 0
+
+
+def test_from_water_rebuilds_lattice(application):
+    options = ViewerOptions(
+        Terrain(np.full((17, 17), 30, np.float32), 24.0, (0, 1, 0)), True, 1, 0,
+    )
+    absolute = options.latticeLabels
+    options.fromWater = True
+    assert options.heightOrigin == 24.0
+    assert options.latticeLabels != absolute
+
+
 def test_lattice_covers_water():
     heights = np.full((513, 513), 30, np.float32)
     result = lattice(Terrain(heights, 2.0, (0, 1, 0)), 5)
@@ -189,10 +221,12 @@ def test_map_viewer_saves_settings_on_close(application, settings):
     viewer.options.showAxes = False
     viewer.options.heightScale = 3.5
     viewer.options.gridStep = 5
+    viewer.options.fromWater = True
     # only a shown window gets a close event
     viewer.show()
     viewer.close()
     settings.assert_any_call(AXES_SETTING, False)
     settings.assert_any_call(HEIGHT_SCALE_SETTING, 3.5)
     settings.assert_any_call(GRID_STEP_SETTING, 5)
+    settings.assert_any_call(FROM_WATER_SETTING, True)
     viewer.deleteLater()

@@ -148,8 +148,16 @@ View3D {
         const position = result.scenePosition
         const height = position.y / view.heightScale
         const depth = view.hasWater ? view.waterElevation - height : 0
-        readout.text = `x ${position.x.toFixed(0)}   z ${position.z.toFixed(0)}   `
-            + `height ${height.toFixed(1)}` + (depth > 0 ? `   depth ${depth.toFixed(1)}` : "")
+        let levels
+        if (!view.options.fromWater) {
+            levels = `height ${height.toFixed(1)}`
+                + (depth > 0 ? `   depth ${depth.toFixed(1)}` : "")
+        } else if (depth > 0) {
+            levels = `depth ${depth.toFixed(1)}`
+        } else {
+            levels = `height +${(-depth).toFixed(1)}`
+        }
+        readout.text = `x ${position.x.toFixed(0)}   z ${position.z.toFixed(0)}   ${levels}`
     }
 
     Rectangle {
@@ -233,20 +241,31 @@ View3D {
                 text: `${view.heightScale}×`
             }
 
+            CheckBox {
+                text: "From water"
+                enabled: view.hasWater
+                checked: view.options.fromWater
+                onToggled: view.options.fromWater = checked
+            }
+
             ToolButton {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "?"
                 palette.buttonText: "#e0e0e0"
                 ToolTip.visible: hovered
                 ToolTip.delay: 300
-                ToolTip.text: "Heights are terrain elevation in game units,\n"
-                    + "counted from the lowest elevation a map can have,\n"
-                    + "not from the water.\n\n"
-                    + (view.hasWater
-                        ? `This map's water level is ${view.waterElevation.toFixed(1)}:\n`
-                            + "terrain below it is under water,\n"
-                            + "depth = water level − height."
-                        : "This map has no water.")
+                ToolTip.text: view.options.fromWater
+                    ? "Heights are counted from this map's water level\n"
+                        + `(${view.waterElevation.toFixed(1)} in game units): 0 is the water surface,\n`
+                        + "terrain below it shows its depth instead."
+                    : "Heights are terrain elevation in game units,\n"
+                        + "counted from the lowest elevation a map can have,\n"
+                        + "not from the water.\n\n"
+                        + (view.hasWater
+                            ? `This map's water level is ${view.waterElevation.toFixed(1)}:\n`
+                                + "terrain below it is under water,\n"
+                                + "depth = water level − height."
+                            : "This map has no water.")
             }
         }
     }
