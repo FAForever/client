@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Fusion
 import QtQuick3D
 import QtQuick3D.Helpers
 
@@ -171,13 +171,33 @@ View3D {
             id: controls
             anchors.centerIn: parent
             spacing: 12
-            palette.windowText: "#e0e0e0"
-            palette.text: "#e0e0e0"
-            palette.disabled.windowText: "#707070"
-            palette.disabled.text: "#707070"
-            palette.disabled.buttonText: "#707070"
+            // complete, so nothing falls back to a light system palette
+            palette {
+                window: "#2a2a2a"
+                windowText: "#e0e0e0"
+                base: "#232323"
+                alternateBase: "#2d2d2d"
+                text: "#e0e0e0"
+                button: "#333333"
+                buttonText: "#e0e0e0"
+                brightText: "#ffffff"
+                highlight: "#2f7fe0"
+                highlightedText: "#ffffff"
+                light: "#4a4a4a"
+                midlight: "#3c3c3c"
+                mid: "#2a2a2a"
+                dark: "#1a1a1a"
+                shadow: "#000000"
+                placeholderText: "#808080"
+                toolTipBase: "#2a2a2a"
+                toolTipText: "#e0e0e0"
+                disabled.windowText: "#707070"
+                disabled.text: "#707070"
+                disabled.buttonText: "#707070"
+            }
 
             CheckBox {
+                anchors.verticalCenter: parent.verticalCenter
                 text: "Grid"
                 checked: view.options.showAxes
                 onToggled: view.options.showAxes = checked
@@ -242,6 +262,7 @@ View3D {
             }
 
             CheckBox {
+                anchors.verticalCenter: parent.verticalCenter
                 text: "From water"
                 enabled: view.hasWater
                 checked: view.options.fromWater
@@ -249,23 +270,30 @@ View3D {
             }
 
             ToolButton {
+                id: help
                 anchors.verticalCenter: parent.verticalCenter
                 text: "?"
-                palette.buttonText: "#e0e0e0"
-                ToolTip.visible: hovered
-                ToolTip.delay: 300
-                ToolTip.text: view.options.fromWater
-                    ? "Heights are counted from this map's water level\n"
-                        + `(${view.waterElevation.toFixed(1)} in game units): 0 is the water surface,\n`
-                        + "terrain below it shows its depth instead."
-                    : "Heights are terrain elevation in game units,\n"
-                        + "counted from the lowest elevation a map can have,\n"
-                        + "not from the water.\n\n"
-                        + (view.hasWater
-                            ? `This map's water level is ${view.waterElevation.toFixed(1)}:\n`
-                                + "terrain below it is under water,\n"
-                                + "depth = water level − height."
-                            : "This map has no water.")
+
+                // popups don't inherit the toolbar palette
+                ToolTip {
+                    visible: help.hovered
+                    delay: 300
+                    palette.toolTipBase: controls.palette.toolTipBase
+                    palette.toolTipText: controls.palette.toolTipText
+                    text: view.options.fromWater
+                        ? "Heights are counted from this map's water level\n"
+                            + `(${view.waterElevation.toFixed(1)} in game units): `
+                            + "0 is the water surface,\n"
+                            + "terrain below it shows its depth instead."
+                        : "Heights are terrain elevation in game units,\n"
+                            + "counted from the lowest elevation a map can have,\n"
+                            + "not from the water.\n\n"
+                            + (view.hasWater
+                                ? `This map's water level is ${view.waterElevation.toFixed(1)}:\n`
+                                    + "terrain below it is under water,\n"
+                                    + "depth = water level − height."
+                                : "This map has no water.")
+                }
             }
         }
     }
