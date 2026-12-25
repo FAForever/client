@@ -743,8 +743,7 @@ class ClientWindow(FormClass, BaseClass):
         self.game_launcher = build_launcher(self.players, self.me, self)
         self._avatar_widget_builder = AvatarWidget.builder(
             parent_widget=self,
-            lobby_connection=self.lobby_connection,
-            lobby_info=self.lobby_info,
+            me=self.me,
             avatar_dler=self.avatar_downloader,
             theme=util.THEME,
         )

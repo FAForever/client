@@ -411,7 +411,6 @@ class LobbyInfo(QObject):
     tutorialsInfo = pyqtSignal(dict)
     replayVault = pyqtSignal(dict)
     coopLeaderBoard = pyqtSignal(dict)
-    avatarList = pyqtSignal(list)
     social = pyqtSignal(dict)
     serverSession = pyqtSignal(dict)
 
@@ -423,8 +422,6 @@ class LobbyInfo(QObject):
         self._dispatcher["coop_info"] = self._simple_emit(self.coopInfo)
         self._dispatcher["game_info"] = self.handle_game_info
         self._dispatcher["replay_vault"] = self._simple_emit(self.replayVault)
-        self._dispatcher["avatar"] = self.handle_avatar
-        self._dispatcher["admin"] = self.handle_admin
         self._dispatcher["social"] = self._simple_emit(self.social)
         self._dispatcher["session"] = self._simple_emit(self.serverSession)
         self._dispatcher["updated_achievements"] = (self.handle_updated_achievements)
@@ -462,11 +459,3 @@ class LobbyInfo(QObject):
                 pass
         else:
             self._gameset[uid].update(**m)
-
-    def handle_avatar(self, message):
-        if "avatarlist" in message:
-            self.avatarList.emit(message["avatarlist"])
-
-    def handle_admin(self, message):
-        if "avatarlist" in message:
-            self.avatarList.emit(message["avatarlist"])
