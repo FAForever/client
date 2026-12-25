@@ -138,7 +138,10 @@ class ReplayInfoTab(QWidget):
     def on_map_clicked(self, event: QMouseEvent) -> None:
         event.accept()
         scale = largest_preview_scale(self.screen())
-        preview_dialog = MapPreviewDialog(partial(self.map_preview_pixmap, scale=scale))
+        preview_dialog = MapPreviewDialog(
+            partial(self.map_preview_pixmap, scale=scale),
+            folderForMap(self.replay.map_folder_name()),
+        )
         preview_dialog.exec()
         preview_dialog.deleteLater()
 

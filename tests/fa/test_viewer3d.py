@@ -1,0 +1,198 @@
+import numpy as np
+import pytest
+from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QImage
+from PyQt6.QtGui import QVector3D
+
+from src import config
+from src.fa.maps_.heightmap import Terrain
+from src.fa.maps_.viewer3d import AXES_SETTING
+from src.fa.maps_.viewer3d import GRID_STEP_SETTING
+from src.fa.maps_.viewer3d import HEIGHT_SCALE_SETTING
+from src.fa.maps_.viewer3d import MapViewer3D
+from src.fa.maps_.viewer3d import TerrainGeometry
+from src.fa.maps_.viewer3d import ViewerOptions
+from src.fa.maps_.viewer3d import lattice
+from src.fa.maps_.viewer3d import light_rotation
+from src.fa.maps_.viewer3d import tick_step
+from src.fa.maps_.viewer3d import ticks
+
+FLOATS_PER_VERTEX = 8
+
+
+def vertices(geometry: TerrainGeometry) -> np.ndarray:
+    data = np.frombuffer(bytes(geometry.vertexData()), np.float32)
+    return data.reshape(-1, FLOATS_PER_VERTEX)
+
+
+def test_terrain_geometry_small_map(application):
+    heights = np.arange(9, dtype=np.float32).reshape(3, 3)
+    geometry = TerrainGeometry(heights)
+    verts = vertices(geometry)
+    assert len(verts) == 9
+    # two triangles per cell
+    assert len(bytes(geometry.indexData())) == 4 * 3 * 2 * 4
+    # position (x, height, z) and texture coordinates of the far corner
+    np.testing.assert_allclose(verts[-1][[0, 1, 2, 6, 7]], [2, 8, 2, 1, 1])
+    np.testing.assert_allclose(np.linalg.norm(verts[:, 3:6], axis=1), 1, rtol=1e-6)
+
+
+def test_terrain_geometry_downsamples_large_maps(application):
+    geometry = TerrainGeometry(np.zeros((2049, 2049), np.float32))
+    verts = vertices(geometry)
+    assert len(verts) == 257 * 257
+    # the far edge of the map is kept
+    assert verts[:, 0].max() == 2048
+    assert verts[:, 2].max() == 2048
+
+
+def test_light_shines_away_from_sun():
+    light = light_rotation((0.0, 2.0, 0.0)).rotatedVector(QVector3D(0, 0, -1))
+    assert light.distanceToPoint(QVector3D(0, -1, 0)) < 1e-6
+    light = light_rotation((0.6, 0.8, 0.0)).rotatedVector(QVector3D(0, 0, -1))
+    assert light.distanceToPoint(QVector3D(-0.6, -0.8, 0)) < 1e-6
+
+
+@pytest.mark.parametrize(
+    ("span", "count", "step"), [
+        (94, 6, 20), (1024, 6, 200), (50, 6, 10), (3, 6, 0.5), (14, 6, 2.5),
+    ],
+)
+def test_tick_step(span, count, step):
+    assert tick_step(span, count) == pytest.approx(step)
+
+
+def test_ticks():
+    assert ticks(0, 1024, 200) == [0, 200, 400, 600, 800, 1000]
+    assert ticks(10, 104, 20) == [20, 40, 60, 80, 100]
+    assert ticks(0, 40, 20) == [0, 20, 40]
+
+
+def lattice_labels(result, axis: str) -> list[str]:
+    side = {"height": lambda label: label["x"] < 0, "x": lambda label: label["z"] > 1024}
+    return [label["text"] for label in result.labels if side[axis](label)]
+
+
+@pytest.mark.parametrize(
+    ("height_scale", "levels"), [
+        (1, ["0", "100", "200"]),
+        (2, ["0", "50", "100", "150"]),
+        (5, ["0", "20", "40", "60", "80", "100", "120"]),
+    ],
+)
+def test_lattice_cells_are_cubes_once_scaled(height_scale, levels):
+    heights = np.full((1025, 1025), 30, np.float32)
+    heights[100, 100] = 104
+    result = lattice(Terrain(heights, 12.0, (0, 1, 0)), height_scale)
+    assert lattice_labels(result, "height") == levels
+    # 100 units wide at every scale, the height step times the scale
+    assert lattice_labels(result, "x") == [str(x) for x in range(0, 1001, 100)]
+    points = result.segments.reshape(-1, 3)
+    np.testing.assert_allclose(points.min(axis=0), [0, 0, 0])
+    np.testing.assert_allclose(points.max(axis=0), [1024, float(levels[-1]), 1024])
+
+
+def test_lattice_with_chosen_step():
+    heights = np.full((1025, 1025), 30, np.float32)
+    heights[100, 100] = 104
+    result = lattice(Terrain(heights, None, (0, 1, 0)), 5, 10)
+    levels = lattice_labels(result, "height")
+    # 30 to 104 in steps of 10, labels thinned to at most 12
+    assert levels[0] == "30" and levels[-1] == "110" and len(levels) <= 12
+    # cubes 10 * 5 = 50 wide, every other one labelled
+    assert lattice_labels(result, "x") == [str(x) for x in range(0, 1001, 100)]
+
+
+def map_options(height_scale: float, grid_step: float) -> ViewerOptions:
+    return ViewerOptions(
+        Terrain(np.zeros((1025, 1025), np.float32), None, (0, 1, 0)),
+        True, height_scale, grid_step,
+    )
+
+
+def test_grid_steps_too_dense_are_disabled(application):
+    steps = {step["text"]: step["enabled"] for step in map_options(2, 0).gridSteps}
+    # 1024 / (20 * 2) is more than 24 cubes along a side
+    assert steps == {
+        "Auto": True, "5": False, "10": False, "20": False,
+        "25": True, "50": True, "100": True, "200": True,
+    }
+
+
+def test_disabled_grid_step_is_refused(application):
+    options = map_options(2, 0)
+    options.gridStep = 10
+    assert options.gridStep == 0
+    options.gridStep = 25
+    assert options.gridStep == 25
+
+
+def test_grid_step_coarsens_with_height_scale(application):
+    options = map_options(5, 10)
+    assert options.gridStep == 10
+    options.heightScale = 2
+    assert options.gridStep == 25
+    options.heightScale = 1
+    assert options.gridStep == 50
+
+
+def test_unknown_saved_grid_step_falls_back_to_auto(application):
+    assert map_options(2, 7).gridStep == 0
+
+
+def test_lattice_covers_water():
+    heights = np.full((513, 513), 30, np.float32)
+    result = lattice(Terrain(heights, 2.0, (0, 1, 0)), 5)
+    assert result.bottom <= 2 < 30 <= result.top
+
+
+def test_lattice_on_flat_map():
+    result = lattice(Terrain(np.full((17, 17), 7, np.float32), None, (0, 1, 0)), 1)
+    assert result.top > result.bottom
+
+
+@pytest.fixture
+def settings(mocker):
+    mocker.patch.object(
+        config.Settings, "get", side_effect=lambda key, default=None, type=str: default,
+    )
+    return mocker.patch.object(config.Settings, "set")
+
+
+def make_viewer() -> MapViewer3D:
+    texture = QImage(16, 16, QImage.Format.Format_RGBA8888)
+    texture.fill(QColor("green"))
+    terrain = Terrain(np.zeros((17, 17), np.float32), 5.0, (0.6, 0.8, 0.0))
+    return MapViewer3D(terrain, texture)
+
+
+def test_map_viewer_loads(application, settings, caplog):
+    viewer = make_viewer()
+    assert viewer.loaded()
+    assert not caplog.records
+    viewer.deleteLater()
+
+
+def test_height_scale_rebuilds_lattice(application, settings):
+    viewer = make_viewer()
+    before = viewer.options.latticeLabels
+    viewer.options.heightScale = 5.0
+    assert viewer.options.latticeLabels != before
+    assert viewer.rootObject().property("heightScale") == 5.0
+    viewer.deleteLater()
+
+
+def test_map_viewer_saves_settings_on_close(application, settings):
+    viewer = make_viewer()
+    assert viewer.options.showAxes is True
+    assert viewer.options.heightScale == 2.0
+    viewer.options.showAxes = False
+    viewer.options.heightScale = 3.5
+    viewer.options.gridStep = 5
+    # only a shown window gets a close event
+    viewer.show()
+    viewer.close()
+    settings.assert_any_call(AXES_SETTING, False)
+    settings.assert_any_call(HEIGHT_SCALE_SETTING, 3.5)
+    settings.assert_any_call(GRID_STEP_SETTING, 5)
+    viewer.deleteLater()

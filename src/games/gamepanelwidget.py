@@ -415,7 +415,7 @@ class GamePanelWidget(QWidget):
         if self.game is None or (map_folder := fa.maps.folderForMap(self.game.mapname)) is None:
             return
         render = partial(create_largest_preview, self.screen(), map_folder)
-        preview_dialog = MapPreviewDialog(render, cast(QWidget, self.parent()))
+        preview_dialog = MapPreviewDialog(render, map_folder, cast(QWidget, self.parent()))
         preview_dialog.exec()
         preview_dialog.deleteLater()
 

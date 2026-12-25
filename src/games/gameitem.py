@@ -96,9 +96,8 @@ class GameView(QtCore.QObject):
         if (mapfolder := maps.folderForMap(mapname)) is None:
             return
 
-        preview_dialog = MapPreviewDialog(
-            partial(create_largest_preview, self._view.screen(), mapfolder),
-        )
+        render = partial(create_largest_preview, self._view.screen(), mapfolder)
+        preview_dialog = MapPreviewDialog(render, mapfolder)
         preview_dialog.exec()
         preview_dialog.deleteLater()
 

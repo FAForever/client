@@ -75,7 +75,8 @@ class MapDetailsWidget(DetailsWidget[Map]):
             return
         folder = maps.folderForMap(self.item_version.folder_name)
         assert folder is not None
-        dialog = MapPreviewDialog(partial(create_largest_preview, self.screen(), folder), self)
+        render = partial(create_largest_preview, self.screen(), folder)
+        dialog = MapPreviewDialog(render, folder, self)
         dialog.exec()
 
     def is_installed(self) -> bool:

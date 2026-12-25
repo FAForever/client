@@ -1,0 +1,269 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick3D
+import QtQuick3D.Helpers
+
+View3D {
+    id: view
+
+    required property Geometry terrainGeometry
+    // showAxes, heightScale and the lattice built for that scale
+    required property QtObject options
+    required property TextureData terrainTexture
+    required property real mapWidth
+    required property real mapHeight
+    required property bool hasWater
+    required property real waterElevation
+    required property quaternion lightRotation
+    readonly property real heightScale: options.heightScale
+
+    // mapFrom3DScene only works once a frame was rendered
+    property int framesRendered: 0
+
+    camera: camera
+    environment: SceneEnvironment {
+        clearColor: "#1e1e1e"
+        backgroundMode: SceneEnvironment.Color
+    }
+
+    Node {
+        id: cameraOrigin
+        position: Qt.vector3d(
+            view.mapWidth / 2,
+            (view.options.latticeBottom + view.options.latticeTop) / 2 * view.heightScale,
+            view.mapHeight / 2)
+        eulerRotation.x: -35
+
+        PerspectiveCamera {
+            id: camera
+            // far enough for the whole lattice to fit the 60 degree field of view
+            z: Math.hypot(view.mapWidth, view.mapHeight,
+                          (view.options.latticeTop - view.options.latticeBottom) * view.heightScale)
+            clipNear: z / 1000
+            clipFar: z * 4
+        }
+    }
+
+    DirectionalLight {
+        ambientColor: Qt.rgba(0.15, 0.15, 0.15, 1)
+        brightness: 0.6
+        rotation: view.lightRotation
+    }
+
+    Texture {
+        id: terrainMap
+        textureData: view.terrainTexture
+        generateMipmaps: true
+        mipFilter: Texture.Linear
+    }
+
+    Node {
+        scale: Qt.vector3d(1, view.heightScale, 1)
+
+        Model {
+            id: terrain
+            geometry: view.terrainGeometry
+            pickable: true
+            materials: PrincipledMaterial {
+                baseColorMap: terrainMap
+                // the preview already has the game's lighting baked in, keep part of it unlit
+                emissiveMap: terrainMap
+                emissiveFactor: Qt.vector3d(0.4, 0.4, 0.4)
+                roughness: 1
+                metalness: 0
+                cullMode: Material.NoCulling
+            }
+        }
+
+        Model {
+            visible: view.hasWater
+            source: "#Rectangle"
+            position: Qt.vector3d(view.mapWidth / 2, view.waterElevation, view.mapHeight / 2)
+            eulerRotation.x: -90
+            // the built-in rectangle is 100 by 100
+            scale: Qt.vector3d(view.mapWidth / 100, view.mapHeight / 100, 1)
+            materials: PrincipledMaterial {
+                baseColor: "#3a78b0"
+                opacity: 0.3
+                roughness: 0.15
+                alphaMode: PrincipledMaterial.Blend
+            }
+        }
+
+        Model {
+            visible: view.options.showAxes
+            geometry: view.options.latticeGeometry
+            materials: PrincipledMaterial {
+                lighting: PrincipledMaterial.NoLighting
+                baseColor: "#8a8a8a"
+            }
+        }
+    }
+
+    FrameAnimation {
+        running: view.framesRendered < 2
+        onTriggered: view.framesRendered++
+    }
+
+    Repeater {
+        model: view.options.showAxes ? view.options.latticeLabels : []
+
+        Text {
+            required property var modelData
+            readonly property vector3d screenPosition: {
+                // dependencies of the projection
+                camera.scenePosition; camera.sceneRotation; view.width; view.height
+                view.framesRendered
+                const scenePosition = Qt.vector3d(
+                    modelData.x, modelData.y * view.heightScale, modelData.z)
+                return view.mapFrom3DScene(scenePosition)
+            }
+            x: screenPosition.x - width / 2
+            y: screenPosition.y - height / 2
+            text: modelData.text
+            color: "#d0d0d0"
+            font.pixelSize: 13
+        }
+    }
+
+    OrbitCameraController {
+        anchors.fill: parent
+        origin: cameraOrigin
+        camera: camera
+    }
+
+    HoverHandler {
+        id: hover
+        onPointChanged: view.updateReadout()
+        onHoveredChanged: view.updateReadout()
+    }
+
+    function updateReadout() {
+        const result = hover.hovered
+            ? view.pick(hover.point.position.x, hover.point.position.y) : null
+        if (result === null || result.objectHit !== terrain) {
+            readout.text = ""
+            return
+        }
+        const position = result.scenePosition
+        const height = position.y / view.heightScale
+        const depth = view.hasWater ? view.waterElevation - height : 0
+        readout.text = `x ${position.x.toFixed(0)}   z ${position.z.toFixed(0)}   `
+            + `height ${height.toFixed(1)}` + (depth > 0 ? `   depth ${depth.toFixed(1)}` : "")
+    }
+
+    Rectangle {
+        anchors { left: parent.left; top: parent.top; margins: 8 }
+        width: controls.implicitWidth + 16
+        height: controls.implicitHeight + 8
+        radius: 4
+        color: "#c0202020"
+
+        Row {
+            id: controls
+            anchors.centerIn: parent
+            spacing: 12
+            palette.windowText: "#e0e0e0"
+            palette.text: "#e0e0e0"
+            palette.disabled.windowText: "#707070"
+            palette.disabled.text: "#707070"
+            palette.disabled.buttonText: "#707070"
+
+            CheckBox {
+                text: "Grid"
+                checked: view.options.showAxes
+                onToggled: view.options.showAxes = checked
+            }
+
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Step"
+            }
+
+            ComboBox {
+                id: gridStep
+                anchors.verticalCenter: parent.verticalCenter
+                implicitContentWidthPolicy: ComboBox.WidestText
+                enabled: view.options.showAxes
+                model: view.options.gridSteps
+                textRole: "text"
+                valueRole: "value"
+                onActivated: view.options.gridStep = currentValue
+                Component.onCompleted: selectCurrent()
+
+                // the model changes with the height scale and the step may coarsen with it
+                function selectCurrent() {
+                    currentIndex = indexOfValue(view.options.gridStep)
+                }
+
+                Connections {
+                    target: view.options
+                    function onGridStepChanged() { gridStep.selectCurrent() }
+                    function onHeightScaleChanged() { gridStep.selectCurrent() }
+                }
+
+                delegate: ItemDelegate {
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width
+                    text: modelData.text
+                    enabled: modelData.enabled
+                    highlighted: gridStep.highlightedIndex === index
+                }
+            }
+
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Height scale"
+            }
+
+            Slider {
+                anchors.verticalCenter: parent.verticalCenter
+                from: 1
+                to: 5
+                stepSize: 0.5
+                snapMode: Slider.SnapAlways
+                value: view.heightScale
+                onMoved: view.options.heightScale = value
+            }
+
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 32
+                text: `${view.heightScale}×`
+            }
+
+            ToolButton {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "?"
+                palette.buttonText: "#e0e0e0"
+                ToolTip.visible: hovered
+                ToolTip.delay: 300
+                ToolTip.text: "Heights are terrain elevation in game units,\n"
+                    + "counted from the lowest elevation a map can have,\n"
+                    + "not from the water.\n\n"
+                    + (view.hasWater
+                        ? `This map's water level is ${view.waterElevation.toFixed(1)}:\n`
+                            + "terrain below it is under water,\n"
+                            + "depth = water level − height."
+                        : "This map has no water.")
+            }
+        }
+    }
+
+    Rectangle {
+        anchors { left: parent.left; bottom: parent.bottom; margins: 8 }
+        visible: readout.text !== ""
+        width: readout.implicitWidth + 16
+        height: readout.implicitHeight + 8
+        radius: 4
+        color: "#c0202020"
+
+        Text {
+            id: readout
+            anchors.centerIn: parent
+            color: "#e0e0e0"
+            font.pixelSize: 14
+        }
+    }
+}
