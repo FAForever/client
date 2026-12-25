@@ -6,17 +6,25 @@ from PyQt6.QtGui import QVector3D
 
 from src import config
 from src.fa.maps_.heightmap import Terrain
+from src.fa.maps_.props import MapProp
 from src.fa.maps_.viewer3d import AXES_SETTING
 from src.fa.maps_.viewer3d import FROM_WATER_SETTING
 from src.fa.maps_.viewer3d import GRID_STEP_SETTING
 from src.fa.maps_.viewer3d import HEIGHT_SCALE_SETTING
+from src.fa.maps_.viewer3d import PROPS_SETTING
+from src.fa.maps_.viewer3d import WRECKS_SETTING
 from src.fa.maps_.viewer3d import MapViewer3D
+from src.fa.maps_.viewer3d import PropMarkers
 from src.fa.maps_.viewer3d import TerrainGeometry
 from src.fa.maps_.viewer3d import ViewerOptions
 from src.fa.maps_.viewer3d import lattice
 from src.fa.maps_.viewer3d import light_rotation
+from src.fa.maps_.viewer3d import prop_kind
+from src.fa.maps_.viewer3d import prop_name
 from src.fa.maps_.viewer3d import tick_step
 from src.fa.maps_.viewer3d import ticks
+from src.fa.maps_.viewer3d import wreck_markers
+from src.fa.maps_.wrecks import Wreck
 
 FLOATS_PER_VERTEX = 8
 
@@ -191,11 +199,89 @@ def settings(mocker):
     return mocker.patch.object(config.Settings, "set")
 
 
-def make_viewer() -> MapViewer3D:
+PROPS = [
+    MapProp("/env/evergreen/props/rocks/Rock01_prop.bp", 4.0, 4.0),
+    MapProp("/env/evergreen/props/trees/groups/Pine06_GroupA_prop.bp", 12.0, 8.0),
+]
+
+
+WRECKS = [Wreck("uel0202", 8.0, 4.0, optional=False), Wreck("xxx0000", 2.0, 2.0, optional=True)]
+
+
+def make_viewer(
+    props: list[MapProp] | None = None, wrecks: list[Wreck] | None = None,
+) -> MapViewer3D:
     texture = QImage(16, 16, QImage.Format.Format_RGBA8888)
     texture.fill(QColor("green"))
     terrain = Terrain(np.zeros((17, 17), np.float32), 5.0, (0.6, 0.8, 0.0))
-    return MapViewer3D(terrain, texture)
+    return MapViewer3D(terrain, texture, None, props, wrecks)
+
+
+def test_wreck_markers(application):
+    heights = np.arange(17 * 17, dtype=np.float32).reshape(17, 17)
+    pillar, unknown = wreck_markers(WRECKS, heights)
+    assert (pillar["x"], pillar["y"], pillar["z"]) == (8.0, 4 * 17 + 8, 4.0)
+    assert pillar["icon"] == "image://units/uel0202"
+    assert pillar["text"] == "x 8   z 4   wreck: T2 Heavy Tank: Pillar"
+    assert not pillar["optional"]
+    assert unknown["icon"] == ""
+    assert unknown["text"] == "x 2   z 2   wreck: xxx0000   (only with some lobby options)"
+
+
+def test_map_viewer_loads_wreck_icons(application, settings, caplog):
+    viewer = make_viewer(wrecks=WRECKS)
+    assert viewer.loaded()
+    icons = [
+        item for item in viewer.rootObject().childItems()
+        if item.property("source") is not None and not item.property("source").isEmpty()
+    ]
+    assert len(icons) == 1
+    assert icons[0].property("implicitWidth") == 64
+    assert not caplog.records
+    viewer.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("blueprint", "kind", "name"), [
+        ("/env/evergreen/props/rocks/Rock01_prop.bp", "rock", "rock01"),
+        ("/env/tundra/props/IceRockSm01_prop.bp", "rock", "icerocksm01"),
+        ("/env/evergreen/props/trees/groups/Pine06_GroupA_prop.bp", "tree", "pine06_groupa"),
+        ("/env/evergreen/props/logs/Log01_prop.bp", "tree", "log01"),
+        ("/env/tundra/props/Iceberg01_prop.bp", "other", "iceberg01"),
+    ],
+)
+def test_prop_kind_and_name(blueprint, kind, name):
+    assert prop_kind(blueprint) == kind
+    assert prop_name(blueprint) == name
+
+
+def test_prop_markers(application):
+    heights = np.full((17, 17), 3.0, np.float32)
+    markers = PropMarkers(PROPS, heights)
+    # 4 faces of 3 vertices with position and colour per prop
+    data = np.frombuffer(bytes(markers.geometry.vertexData()), np.float32).reshape(-1, 7)
+    assert len(data) == len(PROPS) * 12
+    assert data[:, 1].min() == 3.0
+    assert markers.nameAt(4.0, 4.05) == "rock: rock01"
+    assert markers.nameAt(12.0, 8.0) == "tree: pine06_groupa"
+    assert markers.nameAt(8.0, 15.0) == ""
+
+
+def test_map_viewer_loads_with_props(application, settings, caplog):
+    viewer = make_viewer(PROPS)
+    assert viewer.loaded()
+    assert viewer.props is not None
+    assert not caplog.records
+    viewer.deleteLater()
+
+
+def test_map_viewer_without_props(application, settings, qtlog):
+    for props in (None, []):
+        viewer = make_viewer(props)
+        assert viewer.props is None
+        assert viewer.rootObject().property("props") is None
+        viewer.deleteLater()
+    assert not [record.message for record in qtlog.records]
 
 
 def test_map_viewer_loads(application, settings, caplog):
@@ -222,6 +308,8 @@ def test_map_viewer_saves_settings_on_close(application, settings):
     viewer.options.heightScale = 3.5
     viewer.options.gridStep = 5
     viewer.options.fromWater = True
+    viewer.options.showProps = False
+    viewer.options.showWrecks = False
     # only a shown window gets a close event
     viewer.show()
     viewer.close()
@@ -229,4 +317,6 @@ def test_map_viewer_saves_settings_on_close(application, settings):
     settings.assert_any_call(HEIGHT_SCALE_SETTING, 3.5)
     settings.assert_any_call(GRID_STEP_SETTING, 5)
     settings.assert_any_call(FROM_WATER_SETTING, True)
+    settings.assert_any_call(PROPS_SETTING, False)
+    settings.assert_any_call(WRECKS_SETTING, False)
     viewer.deleteLater()

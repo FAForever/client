@@ -9,6 +9,9 @@ View3D {
     required property Geometry terrainGeometry
     // showAxes, heightScale and the lattice built for that scale
     required property QtObject options
+    property QtObject props: null
+    required property var wrecks
+    property string hoveredWreck: ""
     required property TextureData terrainTexture
     required property real mapWidth
     required property real mapHeight
@@ -98,6 +101,17 @@ View3D {
                 baseColor: "#8a8a8a"
             }
         }
+
+        Model {
+            id: propMarkers
+            visible: view.props !== null && view.options.showProps
+            geometry: view.props !== null ? view.props.geometry : null
+            pickable: true
+            materials: PrincipledMaterial {
+                lighting: PrincipledMaterial.NoLighting
+                vertexColorsEnabled: true
+            }
+        }
     }
 
     FrameAnimation {
@@ -132,6 +146,34 @@ View3D {
         camera: camera
     }
 
+    Repeater {
+        model: view.options.showWrecks ? view.wrecks : []
+
+        Image {
+            required property var modelData
+            readonly property vector3d screenPosition: {
+                camera.scenePosition; camera.sceneRotation; view.width; view.height
+                view.framesRendered
+                return view.mapFrom3DScene(Qt.vector3d(
+                    modelData.x, modelData.y * view.heightScale, modelData.z))
+            }
+            visible: screenPosition.z > 0
+            x: screenPosition.x - width / 2
+            y: screenPosition.y - height / 2
+            width: 24
+            height: 24
+            source: modelData.icon
+            opacity: modelData.optional ? 0.5 : 1
+
+            HoverHandler {
+                onHoveredChanged: {
+                    view.hoveredWreck = hovered ? parent.modelData.text : ""
+                    view.updateReadout()
+                }
+            }
+        }
+    }
+
     HoverHandler {
         id: hover
         onPointChanged: view.updateReadout()
@@ -139,13 +181,22 @@ View3D {
     }
 
     function updateReadout() {
+        if (view.hoveredWreck !== "") {
+            readout.text = view.hoveredWreck
+            return
+        }
         const result = hover.hovered
             ? view.pick(hover.point.position.x, hover.point.position.y) : null
-        if (result === null || result.objectHit !== terrain) {
+        if (result === null || (result.objectHit !== terrain && result.objectHit !== propMarkers)) {
             readout.text = ""
             return
         }
         const position = result.scenePosition
+        const coordinates = `x ${position.x.toFixed(0)}   z ${position.z.toFixed(0)}`
+        if (result.objectHit === propMarkers) {
+            readout.text = `${coordinates}   ${view.props.nameAt(position.x, position.z)}`
+            return
+        }
         const height = position.y / view.heightScale
         const depth = view.hasWater ? view.waterElevation - height : 0
         let levels
@@ -157,7 +208,7 @@ View3D {
         } else {
             levels = `height +${(-depth).toFixed(1)}`
         }
-        readout.text = `x ${position.x.toFixed(0)}   z ${position.z.toFixed(0)}   ${levels}`
+        readout.text = `${coordinates}   ${levels}`
     }
 
     Rectangle {
@@ -269,6 +320,22 @@ View3D {
                 onToggled: view.options.fromWater = checked
             }
 
+            CheckBox {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: view.props !== null
+                text: "Props"
+                checked: view.options.showProps
+                onToggled: view.options.showProps = checked
+            }
+
+            CheckBox {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: view.wrecks.length > 0
+                text: "Wrecks"
+                checked: view.options.showWrecks
+                onToggled: view.options.showWrecks = checked
+            }
+
             ToolButton {
                 id: help
                 anchors.verticalCenter: parent.verticalCenter
@@ -280,7 +347,7 @@ View3D {
                     delay: 300
                     palette.toolTipBase: controls.palette.toolTipBase
                     palette.toolTipText: controls.palette.toolTipText
-                    text: view.options.fromWater
+                    text: (view.options.fromWater
                         ? "Heights are counted from this map's water level\n"
                             + `(${view.waterElevation.toFixed(1)} in game units): `
                             + "0 is the water surface,\n"
@@ -292,7 +359,15 @@ View3D {
                                 ? `This map's water level is ${view.waterElevation.toFixed(1)}:\n`
                                     + "terrain below it is under water,\n"
                                     + "depth = water level − height."
-                                : "This map has no water.")
+                                : "This map has no water."))
+                        + (view.props !== null
+                            ? "\n\nProps: green rocks (mass), yellow trees (energy),\n"
+                                + "grey others. Hover one for its name."
+                            : "")
+                        + (view.wrecks.length > 0
+                            ? "\n\nWrecks: icons of the units they are made from,\n"
+                                + "faded ones appear only with some lobby options."
+                            : "")
                 }
             }
         }

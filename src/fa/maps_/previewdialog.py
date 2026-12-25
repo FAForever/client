@@ -21,7 +21,11 @@ from PyQt6.QtWidgets import QWidget
 from src import config
 from src.fa.maps_.heightmap import Terrain
 from src.fa.maps_.heightmap import read_terrain
+from src.fa.maps_.map_utils import get_save_file
 from src.fa.maps_.map_utils import get_scmap_file
+from src.fa.maps_.props import read_map_props
+from src.fa.maps_.wrecks import Wreck
+from src.fa.maps_.wrecks import read_map_wrecks
 from src.util import THEME
 lazy from src.fa.maps_.viewer3d import MapViewer3D
 
@@ -52,7 +56,9 @@ class MapPreviewDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self._render = render
-        self._scmap = get_scmap_file(mapdir) if mapdir and os.path.isdir(mapdir) else None
+        mapdir = mapdir if mapdir and os.path.isdir(mapdir) else None
+        self._scmap = get_scmap_file(mapdir) if mapdir else None
+        self._savefile = get_save_file(mapdir) if mapdir else None
         self._terrain: Terrain | None = None
         self._viewer: MapViewer3D | None = None
         self.setWindowTitle("Map Preview")
@@ -161,6 +167,15 @@ class MapPreviewDialog(QDialog):
         from_water = self.from_water_checkbox.isEnabled() and self.from_water_checkbox.isChecked()
         return f"x {x:.0f}   z {z:.0f}   {levels_text(height, water, from_water)}"
 
+    def load_wrecks(self) -> list[Wreck]:
+        if self._savefile is None:
+            return []
+        try:
+            return read_map_wrecks(self._savefile)
+        except OSError as e:
+            logger.warning("Could not read wrecks of %s: %s", self._savefile, e)
+            return []
+
     def show_3d_view(self) -> None:
         assert self._scmap is not None
         if self._viewer is not None:
@@ -171,7 +186,8 @@ class MapPreviewDialog(QDialog):
             QMessageBox.warning(self, "3D view", "Could not read this map's terrain.")
             return
         texture = self._render(hillshade=False).toImage()
-        viewer = MapViewer3D(terrain, texture, self.windowHandle())
+        props = read_map_props(self._scmap)
+        viewer = MapViewer3D(terrain, texture, self.windowHandle(), props, self.load_wrecks())
         if not viewer.loaded():
             viewer.deleteLater()
             QMessageBox.warning(self, "3D view", "3D view is not available, see the log.")
