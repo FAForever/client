@@ -31,6 +31,7 @@ View3D {
 
     Node {
         id: cameraOrigin
+        objectName: "cameraOrigin"
         position: Qt.vector3d(
             view.mapWidth / 2,
             (view.options.latticeBottom + view.options.latticeTop) / 2 * view.heightScale,
@@ -144,6 +145,39 @@ View3D {
         anchors.fill: parent
         origin: cameraOrigin
         camera: camera
+        panEnabled: false
+
+        DragHandler {
+            target: null
+            acceptedButtons: Qt.RightButton | Qt.MiddleButton
+            onActiveChanged: view.lastPanPosition = centroid.position
+            onCentroidChanged: if (active) view.panTo(centroid.position)
+        }
+
+        DragHandler {
+            target: null
+            acceptedButtons: Qt.LeftButton
+            acceptedModifiers: Qt.ControlModifier
+            onActiveChanged: view.lastPanPosition = centroid.position
+            onCentroidChanged: if (active) view.panTo(centroid.position)
+        }
+    }
+
+    property point lastPanPosition
+
+    function panTo(position) {
+        const dx = position.x - lastPanPosition.x
+        const dy = position.y - lastPanPosition.y
+        lastPanPosition = position
+        const unitsPerPixel = camera.z * 2 * Math.tan(camera.fieldOfView * Math.PI / 360)
+            / view.height
+        const yaw = cameraOrigin.eulerRotation.y * Math.PI / 180
+        const pitch = Math.max(Math.abs(cameraOrigin.eulerRotation.x), 10) * Math.PI / 180
+        const right = Qt.vector3d(Math.cos(yaw), 0, -Math.sin(yaw))
+        const forward = Qt.vector3d(-Math.sin(yaw), 0, -Math.cos(yaw))
+        cameraOrigin.position = cameraOrigin.position
+            .minus(right.times(dx * unitsPerPixel))
+            .plus(forward.times(dy * unitsPerPixel / Math.sin(pitch)))
     }
 
     Repeater {
@@ -347,19 +381,22 @@ View3D {
                     delay: 300
                     palette.toolTipBase: controls.palette.toolTipBase
                     palette.toolTipText: controls.palette.toolTipText
-                    text: (view.options.fromWater
-                        ? "Heights are counted from this map's water level\n"
-                            + `(${view.waterElevation.toFixed(1)} in game units): `
-                            + "0 is the water surface,\n"
-                            + "terrain below it shows its depth instead."
-                        : "Heights are terrain elevation in game units,\n"
-                            + "counted from the lowest elevation a map can have,\n"
-                            + "not from the water.\n\n"
-                            + (view.hasWater
-                                ? `This map's water level is ${view.waterElevation.toFixed(1)}:\n`
-                                    + "terrain below it is under water,\n"
-                                    + "depth = water level − height."
-                                : "This map has no water."))
+                    text: "Left-drag rotates and tilts the view,\n"
+                        + "right-, middle- or Ctrl+left-drag moves the map,\n"
+                        + "the wheel zooms.\n\n"
+                        + (view.options.fromWater
+                            ? "Heights are counted from this map's water level\n"
+                                + `(${view.waterElevation.toFixed(1)} in game units): `
+                                + "0 is the water surface,\n"
+                                + "terrain below it shows its depth instead."
+                            : "Heights are terrain elevation in game units,\n"
+                                + "counted from the lowest elevation a map can have,\n"
+                                + "not from the water.\n\n"
+                                + (view.hasWater
+                                    ? `This map's water level is ${view.waterElevation.toFixed(1)}:\n`
+                                        + "terrain below it is under water,\n"
+                                        + "depth = water level − height."
+                                    : "This map has no water."))
                         + (view.props !== null
                             ? "\n\nProps: green rocks (mass), yellow trees (energy),\n"
                                 + "grey others. Hover one for its name."
