@@ -41,7 +41,7 @@ from src.fa.maps import folderForMap
 from src.fa.maps import isMapAvailable
 from src.fa.maps_.preview import create_large_preview
 from src.fa.maps_.preview import largest_preview_scale
-from src.fa.maps_.previewdialog import MapPreviewDialog
+from src.fa.maps_.previewdialog import show_map_preview
 from src.mapGenerator.mapgenManager import MapGeneratorManager
 from src.mapGenerator.mapgenUtils import isGeneratedMap
 from src.qt.widgets.clickablelabel import ClickableLabel
@@ -138,12 +138,11 @@ class ReplayInfoTab(QWidget):
     def on_map_clicked(self, event: QMouseEvent) -> None:
         event.accept()
         scale = largest_preview_scale(self.screen())
-        preview_dialog = MapPreviewDialog(
+        show_map_preview(
             partial(self.map_preview_pixmap, scale=scale),
             folderForMap(self.replay.map_folder_name()),
+            self,
         )
-        preview_dialog.exec()
-        preview_dialog.deleteLater()
 
     def update_map_pixmap(self) -> None:
         pixmap = self.map_preview_pixmap()

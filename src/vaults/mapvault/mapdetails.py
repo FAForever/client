@@ -15,7 +15,7 @@ from src.api.models.Map import Map
 from src.api.models.MapVersion import MapVersion
 from src.fa import maps
 from src.fa.maps_.preview import create_largest_preview
-from src.fa.maps_.previewdialog import MapPreviewDialog
+from src.fa.maps_.previewdialog import show_map_preview
 from src.model.player import Player
 from src.qt.utils import critical_msgbox
 from src.vaults.detailswidget import DetailsWidget
@@ -76,8 +76,7 @@ class MapDetailsWidget(DetailsWidget[Map]):
         folder = maps.folderForMap(self.item_version.folder_name)
         assert folder is not None
         render = partial(create_largest_preview, self.screen(), folder)
-        dialog = MapPreviewDialog(render, folder, self)
-        dialog.exec()
+        show_map_preview(render, folder, self)
 
     def is_installed(self) -> bool:
         return maps.isMapAvailable(self.item_version.folder_name)

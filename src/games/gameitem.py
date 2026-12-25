@@ -13,7 +13,7 @@ from src.client.playercolors import PlayerColors
 from src.client.user import User
 from src.fa import maps
 from src.fa.maps_.preview import create_largest_preview
-from src.fa.maps_.previewdialog import MapPreviewDialog
+from src.fa.maps_.previewdialog import show_map_preview
 from src.games.gamemodelitem import GameModelItem
 from src.mapGenerator.mapgenManager import MapGeneratorManager
 from src.model.game import Game
@@ -97,9 +97,7 @@ class GameView(QtCore.QObject):
             return
 
         render = partial(create_largest_preview, self._view.screen(), mapfolder)
-        preview_dialog = MapPreviewDialog(render, mapfolder)
-        preview_dialog.exec()
-        preview_dialog.deleteLater()
+        show_map_preview(render, mapfolder, self._view)
 
 
 class GameItemDelegate(StyledItemDelegate):

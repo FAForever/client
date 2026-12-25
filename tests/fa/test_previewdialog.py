@@ -2,14 +2,17 @@ import numpy as np
 import pytest
 from PyQt6.QtCore import QPointF
 from PyQt6.QtGui import QPixmap
+from PyQt6.QtWidgets import QWidget
 
 from src import config
 from src.fa.maps_.heightmap import Terrain
 from src.fa.maps_.previewdialog import COORDINATES_SETTING
 from src.fa.maps_.previewdialog import FROM_WATER_SETTING
 from src.fa.maps_.previewdialog import HILLSHADE_SETTING
+from src.fa.maps_.previewdialog import OPEN_3D_SETTING
 from src.fa.maps_.previewdialog import MapPreviewDialog
 from src.fa.maps_.previewdialog import levels_text
+from src.fa.maps_.previewdialog import show_map_preview
 
 
 def hillshade_enabled(key, default=None, type=str):
@@ -100,3 +103,39 @@ def test_coordinates_can_be_disabled(map_dialog):
     dialog.coordinates_checkbox.setChecked(True)
     assert dialog.readout_at(origin + QPointF(80, 40)) == "x 8   z 4   height 76.0"
     config.Settings.set.assert_called_with(COORDINATES_SETTING, True)
+
+
+@pytest.fixture
+def open_3d(mocker):
+    def setup(prefer_3d: bool, error: str | None = None):
+        stored = {OPEN_3D_SETTING: prefer_3d}
+        mocker.patch.object(
+            config.Settings, "get",
+            side_effect=lambda key, default=None, type=str: stored.get(key, default),
+        )
+        exec_ = mocker.patch.object(MapPreviewDialog, "exec")
+        open_view = mocker.patch.object(MapPreviewDialog, "open_3d_view", return_value=error)
+        return exec_, open_view
+    return setup
+
+
+def test_map_preview_opens_2d_by_default(application, mocker, open_3d):
+    exec_, open_view = open_3d(prefer_3d=False)
+    show_map_preview(mocker.Mock(return_value=QPixmap(8, 8)), None)
+    exec_.assert_called_once()
+    open_view.assert_not_called()
+
+
+def test_map_preview_opens_3d_directly(application, mocker, open_3d):
+    exec_, open_view = open_3d(prefer_3d=True)
+    parent = QWidget()
+    show_map_preview(mocker.Mock(return_value=QPixmap(8, 8)), None, parent)
+    open_view.assert_called_once_with(parent.window().windowHandle())
+    exec_.assert_not_called()
+
+
+def test_map_preview_falls_back_to_2d(application, mocker, open_3d):
+    exec_, open_view = open_3d(prefer_3d=True, error="Could not read this map's terrain.")
+    show_map_preview(mocker.Mock(return_value=QPixmap(8, 8)), None)
+    open_view.assert_called_once()
+    exec_.assert_called_once()

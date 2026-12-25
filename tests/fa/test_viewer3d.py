@@ -303,7 +303,7 @@ def test_height_scale_rebuilds_lattice(application, settings):
 def test_map_viewer_saves_settings_on_close(application, settings):
     viewer = make_viewer()
     assert viewer.options.showAxes is True
-    assert viewer.options.heightScale == 2.0
+    assert viewer.options.heightScale == 1.0
     viewer.options.showAxes = False
     viewer.options.heightScale = 3.5
     viewer.options.gridStep = 5

@@ -7,8 +7,10 @@ from PyQt6.QtCore import QEvent
 from PyQt6.QtCore import QObject
 from PyQt6.QtCore import QPointF
 from PyQt6.QtCore import Qt
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtGui import QPixmap
+from PyQt6.QtGui import QWindow
 from PyQt6.QtWidgets import QCheckBox
 from PyQt6.QtWidgets import QDialog
 from PyQt6.QtWidgets import QHBoxLayout
@@ -34,6 +36,7 @@ logger = logging.getLogger(__name__)
 HILLSHADE_SETTING = "mapPreview/hillshade"
 COORDINATES_SETTING = "mapPreview/coordinates"
 FROM_WATER_SETTING = "mapPreview/heightsFromWater"
+OPEN_3D_SETTING = "mapPreview/open3d"
 
 
 def levels_text(height: float, water_elevation: float | None, from_water: bool) -> str:
@@ -48,6 +51,8 @@ def levels_text(height: float, water_elevation: float | None, from_water: bool) 
 
 
 class MapPreviewDialog(QDialog):
+    view_3d_closed = pyqtSignal()
+
     def __init__(
         self,
         render: Callable[..., QPixmap],
@@ -90,6 +95,9 @@ class MapPreviewDialog(QDialog):
         self.readout_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.readout_label.hide()
         self.view_3d_button = QPushButton("3D view")
+        self.view_3d_button.setToolTip(
+            "To open it directly when clicking a map, see Options → Forged Alliance → Vaults",
+        )
         self.view_3d_button.clicked.connect(self.show_3d_view)
         for widget in (self.coordinates_checkbox, self.from_water_checkbox, self.view_3d_button):
             widget.setVisible(self._scmap is not None)
@@ -177,26 +185,60 @@ class MapPreviewDialog(QDialog):
             return []
 
     def show_3d_view(self) -> None:
-        assert self._scmap is not None
+        if (error := self.open_3d_view(self.windowHandle())) is not None:
+            QMessageBox.warning(self, "3D view", error)
+
+    def open_3d_view(self, transient_parent: QWindow | None) -> str | None:
         if self._viewer is not None:
             self._viewer.show()
             self._viewer.raise_()
-            return
-        if (terrain := self.load_terrain()) is None:
-            QMessageBox.warning(self, "3D view", "Could not read this map's terrain.")
-            return
+            return None
+        if self._scmap is None or (terrain := self.load_terrain()) is None:
+            return "Could not read this map's terrain."
         texture = self._render(hillshade=False).toImage()
         props = read_map_props(self._scmap)
-        viewer = MapViewer3D(terrain, texture, self.windowHandle(), props, self.load_wrecks())
+        viewer = MapViewer3D(terrain, texture, transient_parent, props, self.load_wrecks())
         if not viewer.loaded():
             viewer.deleteLater()
-            QMessageBox.warning(self, "3D view", "3D view is not available, see the log.")
-            return
+            return "3D view is not available, see the log."
+        viewer.closing.connect(self.release_3d_view)
         self._viewer = viewer
         viewer.show()
+        return None
+
+    def release_3d_view(self) -> None:
+        if self._viewer is not None:
+            self._viewer.deleteLater()
+            self._viewer = None
+            self.view_3d_closed.emit()
 
     def close_3d_view(self) -> None:
         if self._viewer is not None:
             self._viewer.close()
-            self._viewer.deleteLater()
-            self._viewer = None
+        self.release_3d_view()
+
+
+_dialogs_of_open_3d_views: set[MapPreviewDialog] = set()
+
+
+def show_map_preview(
+    render: Callable[..., QPixmap],
+    mapdir: str | None,
+    parent: QWidget | None = None,
+) -> None:
+    if config.Settings.get(OPEN_3D_SETTING, False, type=bool):
+        dialog = MapPreviewDialog(render, mapdir)
+        window = parent.window().windowHandle() if parent is not None else None
+        if dialog.open_3d_view(window) is None:
+            _dialogs_of_open_3d_views.add(dialog)
+            dialog.view_3d_closed.connect(lambda: _forget_dialog(dialog))
+            return
+        dialog.deleteLater()
+    dialog = MapPreviewDialog(render, mapdir, parent)
+    dialog.exec()
+    dialog.deleteLater()
+
+
+def _forget_dialog(dialog: MapPreviewDialog) -> None:
+    _dialogs_of_open_3d_views.discard(dialog)
+    dialog.deleteLater()
