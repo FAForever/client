@@ -482,7 +482,7 @@ class MapViewer3D(QQuickView):
         self.options = ViewerOptions(
             terrain,
             config.Settings.get(AXES_SETTING, True, type=bool),
-            config.Settings.get(HEIGHT_SCALE_SETTING, 2.0, type=float),
+            config.Settings.get(HEIGHT_SCALE_SETTING, 1.0, type=float),
             config.Settings.get(GRID_STEP_SETTING, 0, type=float),
             config.Settings.get(FROM_WATER_SETTING, False, type=bool),
             config.Settings.get(PROPS_SETTING, True, type=bool),
