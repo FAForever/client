@@ -22,6 +22,7 @@ lazy import numpy as np
 from src import config
 from src import util
 from src.fa.maps_.heightmap import Terrain
+from src.fa.maps_.previewdialog import FROM_WATER_SETTING
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,6 @@ MAX_GRID_SIZE = 257
 AXES_SETTING = "mapPreview/axes3d"
 HEIGHT_SCALE_SETTING = "mapPreview/heightScale3d"
 GRID_STEP_SETTING = "mapPreview/gridStep3d"
-FROM_WATER_SETTING = "mapPreview/heightsFromWater3d"
 LATTICE_COLUMNS = 12
 GRID_STEPS = (5, 10, 20, 25, 50, 100, 200)
 MAX_LATTICE_COLUMNS = 24

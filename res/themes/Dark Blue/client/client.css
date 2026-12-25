@@ -1291,6 +1291,14 @@ QLabel#replayEventTime
     background: #1E293B;
 }
 
+QLabel#mapReadout
+{
+    padding: 3px 6px;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 200);
+    color: #E5E7EB;
+}
+
 QLabel#iconOverlay
 {
     background: rgba(15, 23, 42, 180);
