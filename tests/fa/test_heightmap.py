@@ -52,6 +52,14 @@ def test_read_heightmap_truncated(tmp_path):
         read_heightmap(path)
 
 
+@pytest.mark.parametrize("size", [32767, 2**31 - 1])
+def test_read_heightmap_oversized_header(tmp_path, size):
+    path = tmp_path / "map.scmap"
+    path.write_bytes(bytes(30) + struct.pack("<iiiif", 0, 56, size, size, 1.0) + bytes(32))
+    with pytest.raises(ValueError):
+        read_heightmap(str(path))
+
+
 def test_read_terrain(tmp_path):
     settings = terrain_settings((0.6, 0.8, 0.0), 17.5)
     terrain = read_terrain(write_scmap(tmp_path / "map.scmap", np.zeros((5, 5)), settings=settings))

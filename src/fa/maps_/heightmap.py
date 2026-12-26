@@ -54,9 +54,9 @@ def _read_heights(file: BinaryIO) -> tuple[np.ndarray, int]:
     dds_size, = struct.unpack("<i", file.read(4))
     file.seek(dds_size, os.SEEK_CUR)
     version, width, height, scale = struct.unpack("<iiif", file.read(16))
-    count = (width + 1) * (height + 1)
-    data = file.read(count * 2)
-    if width <= 0 or height <= 0 or len(data) != count * 2:
+    size = (width + 1) * (height + 1) * 2
+    if width <= 0 or height <= 0 or size > os.fstat(file.fileno()).st_size - file.tell():
         raise ValueError(f"Invalid heightmap in {file.name!r}")
+    data = file.read(size)
     heights = np.frombuffer(data, "<u2").reshape(height + 1, width + 1) * np.float32(scale)
     return heights, version
