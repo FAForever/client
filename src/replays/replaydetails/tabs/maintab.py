@@ -139,14 +139,13 @@ class ReplayInfoTab(QWidget):
         event.accept()
         scale = largest_preview_scale(self.screen())
         show_map_preview(
-            partial(self.map_preview_pixmap, scale=scale),
+            partial(replay_map_preview, self.replay, scale=scale),
             folderForMap(self.replay.map_folder_name()),
             self,
         )
 
     def update_map_pixmap(self) -> None:
-        pixmap = self.map_preview_pixmap()
-        self.ui.mapPreview.setPixmap(pixmap)
+        self.ui.mapPreview.setPixmap(replay_map_preview(self.replay))
 
     def update_get_map_button(self) -> None:
         map_folder = self.replay.map_folder_name()
@@ -164,16 +163,17 @@ class ReplayInfoTab(QWidget):
         self.update_get_map_button()
         self.map_obtained.emit(self.replay)
 
-    def map_preview_pixmap(self, *, scale: int = 1, hillshade: bool = False) -> QPixmap:
-        nomap = QPixmap(os.path.join(util.COMMON_DIR, "games", "unknown_map.png"))
-        folder_path = folderForMap(self.replay.map_folder_name())
-        if folder_path is None or not os.path.exists(folder_path):
-            return nomap
 
-        armies = {
-            army["ArmyName"]: army
-            for army in self.replay.army.values()
-        }
-        for army in armies.values():
-            army["hexcolor"] = army_color(army)
-        return create_large_preview(folder_path, armies, scale=scale, hillshade=hillshade)
+def replay_map_preview(replay: ReplayParser, *, scale: int = 1, hillshade: bool = False) -> QPixmap:
+    nomap = QPixmap(os.path.join(util.COMMON_DIR, "games", "unknown_map.png"))
+    folder_path = folderForMap(replay.map_folder_name())
+    if folder_path is None or not os.path.exists(folder_path):
+        return nomap
+
+    armies = {
+        army["ArmyName"]: army
+        for army in replay.army.values()
+    }
+    for army in armies.values():
+        army["hexcolor"] = army_color(army)
+    return create_large_preview(folder_path, armies, scale=scale, hillshade=hillshade)
