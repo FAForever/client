@@ -29,8 +29,6 @@ from src.vaults.luaparser import luaParser
 
 logger = logging.getLogger(__name__)
 
-route = Settings.get('content/host')
-
 __exist_maps = None
 
 

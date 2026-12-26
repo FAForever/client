@@ -35,10 +35,6 @@ if sys.platform == 'win32':
 
 logger = logging.getLogger(__name__)
 
-UNITS_PREVIEW_ROOT = (
-    "{}/faf/unitsDB/icons/big/".format(Settings.get('content/host'))
-)
-
 COMMON_DIR = fafpath.get_resdir()
 APPDATA_DIR = Settings.get('client/data_path', default=_APPDATA_DIR)
 
