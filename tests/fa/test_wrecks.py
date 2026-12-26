@@ -72,3 +72,25 @@ def test_save_without_wrecks(tmp_path):
     savefile = tmp_path / "map_save.lua"
     savefile.write_text("Scenario = { Armies = {} }\n")
     assert read_map_wrecks(str(savefile)) == []
+
+
+def test_position_accepts_lua_numerals(tmp_path):
+    savefile = tmp_path / "map_save.lua"
+    savefile.write_text("""
+        ['Wreckage'] = GROUP {
+            Units = {
+                ['UNIT_1'] = {
+                    type = 'uel0202',
+                    Position = { 3e+02, 1, -2.5E-1 },
+                },
+                ['UNIT_2'] = {
+                    type = 'uel0202',
+                    Position = { .5, 1, 7. },
+                },
+            },
+        },
+    """)
+    assert read_map_wrecks(str(savefile)) == [
+        Wreck("uel0202", 300.0, -0.25, optional=True),
+        Wreck("uel0202", 0.5, 7.0, optional=True),
+    ]

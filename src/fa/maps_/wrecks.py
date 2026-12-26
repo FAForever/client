@@ -3,7 +3,8 @@ from typing import NamedTuple
 
 GROUP_LINE = re.compile(r"\['([^']+)'\]\s*=\s*GROUP\s*\{")
 TYPE_LINE = re.compile(r"\btype\s*=\s*'([^']+)'")
-POSITION_LINE = re.compile(r"\bPosition\s*=\s*\{\s*([-\d.e]+)\s*,\s*([-\d.e]+)\s*,\s*([-\d.e]+)")
+NUMBER = r"(-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
+POSITION_LINE = re.compile(rf"\bPosition\s*=\s*\{{\s*{NUMBER}\s*,\s*{NUMBER}\s*,\s*{NUMBER}")
 # the game turns a group of this name into wrecks in every game, scripts spawn other wreck
 # groups depending on lobby options
 ALWAYS_SPAWNED_GROUP = "WRECKAGE"

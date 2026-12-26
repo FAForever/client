@@ -44,6 +44,14 @@ def test_3d_view_button_needs_scmap(application, mocker, tmp_path):
     assert not MapPreviewDialog(render, str(tmp_path)).view_3d_button.isHidden()
 
 
+def test_unreadable_wrecks_are_skipped(application, mocker, tmp_path):
+    mocker.patch.object(config.Settings, "get", side_effect=hillshade_enabled)
+    mocker.patch("src.fa.maps_.previewdialog.read_map_wrecks", side_effect=ValueError)
+    (tmp_path / "map_save.lua").touch()
+    dialog = MapPreviewDialog(mocker.Mock(return_value=QPixmap(8, 8)), str(tmp_path))
+    assert dialog.load_wrecks() == []
+
+
 @pytest.mark.parametrize(
     ("height", "water", "from_water", "text"), [
         (30.0, None, False, "height 30.0"),

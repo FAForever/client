@@ -181,7 +181,7 @@ class MapPreviewDialog(QDialog):
             return []
         try:
             return read_map_wrecks(self._savefile)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             logger.warning("Could not read wrecks of %s: %s", self._savefile, e)
             return []
 
