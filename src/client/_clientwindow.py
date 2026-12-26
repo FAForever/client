@@ -139,10 +139,6 @@ class ClientWindow(FormClass, BaseClass):
     matchmaker_info = QtCore.pyqtSignal(dict)
     party_invite = QtCore.pyqtSignal(dict)
 
-    refresh_token = config.Settings.persisted_property(
-        'user/refreshToken', persist_if=lambda self: self.remember,
-    )
-
     use_chat = config.Settings.persisted_property(
         'chat/enabled', type=bool, default_value=True,
     )
@@ -167,6 +163,9 @@ class ClientWindow(FormClass, BaseClass):
         self.oauth_flow.scope_mismatched.connect(self.on_login_attempt_failed)
 
         self.remember = config.Settings.get("user/remember", True, type=bool)
+        if config.Settings.contains("user/refreshToken"):
+            self.refresh_token = config.Settings.get("user/refreshToken")
+            config.Settings.remove("user/refreshToken")
         self.unique_id = None
         self._chat_config = ChatConfig(util.settings)
 
@@ -824,6 +823,8 @@ class ClientWindow(FormClass, BaseClass):
 
         self.logo = StatusLogo(self, self._chatMVC.model)
         self.logo.disconnect_requested.connect(self.disconnect_)
+        self.logo.logout_requested.connect(self.log_out)
+        self.logo.switch_server_requested.connect(self.switch_environment)
         self.logo.reconnect_requested.connect(self.reconnect)
         self.logo.chat_reconnect_requested.connect(self.chat_reconnect)
         self.logo.about_dialog_requested.connect(self.linkAbout)
@@ -953,6 +954,44 @@ class ClientWindow(FormClass, BaseClass):
             self.games.on_logout()
             self.oauth_flow.stop_checking_expiration()
             config.Settings.set("oauth/token", None, persist=False)
+
+    def _can_end_session(self) -> bool:
+        if not fa.instance.running():
+            return True
+        QtWidgets.QMessageBox.warning(
+            self,
+            "Forged Alliance is running",
+            "Close the game before logging out or switching servers.",
+        )
+        return False
+
+    def _end_session(self) -> None:
+        self.disconnect_()
+        self.lobby_reconnector.enabled = False
+        self.oauth_flow.stop_checking_expiration()
+        self._auto_relogin = False
+        self.oauth_flow.setToken("")
+        self.oauth_flow.setRefreshToken("")
+        if self.game_session is not None:
+            self.game_session.close_ice_adapter()
+            self.game_session = None
+        self.id = self.login = None
+
+    def log_out(self) -> None:
+        if not self._can_end_session():
+            return
+        self._end_session()
+        config.Settings.remove(self._refresh_token_key)
+        self.show_login_widget()
+
+    def switch_environment(self, env: str) -> None:
+        if not self._can_end_session():
+            return
+        self._end_session()
+        config.set_environment(env)
+        self._apply_server_settings(api_changed=True)
+        self._auto_relogin = True
+        self.reconnect()
 
     def chat_reconnect(self):
         self._connect_chat(self.me)
@@ -1125,7 +1164,7 @@ class ClientWindow(FormClass, BaseClass):
     def update_options(self) -> None:
         self.remember = config.Settings.get("user/remember", True, type=bool)
         if self.remember and self.refresh_token:
-            config.Settings.set('user/refreshToken', self.refresh_token)
+            config.Settings.set(self._refresh_token_key, self.refresh_token)
 
         self._chat_config.load_settings()
         self._apply_hidden_tabs()
@@ -1218,6 +1257,18 @@ class ClientWindow(FormClass, BaseClass):
         except Exception:
             pass
 
+    @property
+    def _refresh_token_key(self) -> str:
+        return f"user/refreshTokens/{config.environment}"
+
+    @property
+    def refresh_token(self) -> str | None:
+        return config.Settings.get(self._refresh_token_key)
+
+    @refresh_token.setter
+    def refresh_token(self, value: str) -> None:
+        config.Settings.set(self._refresh_token_key, value, persist=self.remember)
+
     def save_refresh_token(self) -> None:
         self.refresh_token = self.oauth_flow.refreshToken()
 
@@ -1275,7 +1326,11 @@ class ClientWindow(FormClass, BaseClass):
         login_widget.remember.connect(self.set_remember)
         login_widget.exec()
 
-    def on_widget_login_data(self, api_changed):
+    def on_widget_login_data(self, api_changed: bool) -> None:
+        self._apply_server_settings(api_changed)
+        self.oauth_flow.grant()
+
+    def _apply_server_settings(self, api_changed: bool) -> None:
         self.lobby_connection.setHostFromConfig()
         self.lobby_connection.setPortFromConfig()
         self._chatMVC.connection.setHostFromConfig()
@@ -1284,9 +1339,7 @@ class ClientWindow(FormClass, BaseClass):
             self.ladder.refreshLeaderboards()
             self.replays.refresh_leaderboards()
             self.games.refreshMods()
-
         self.oauth_flow.setup_credentials()
-        self.oauth_flow.grant()
 
     def on_widget_no_login(self):
         self.state = ClientState.DISCONNECTED

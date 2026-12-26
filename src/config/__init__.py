@@ -312,6 +312,25 @@ no_dialogs = False
 
 environment: str = _settings.value("lobby/env", "main", str)
 
+SELECTABLE_ENVIRONMENTS = ("main", "test")
+SERVER_OVERRIDE_KEYS = (
+    "lobby/host",
+    "lobby/port",
+    "chat/host",
+    "chat/port",
+    "replay_server/host",
+    "replay_server/port",
+    "api",
+)
+
+
+def set_environment(env: str) -> None:
+    global environment
+    environment = env
+    Settings.set("lobby/env", env)
+    for key in SERVER_OVERRIDE_KEYS:
+        Settings.remove(key)
+
 
 def is_beta():
     return environment == 'development'

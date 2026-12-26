@@ -7,8 +7,6 @@ from PyQt6 import QtGui
 from src import config
 from src import util
 from src.config import Settings
-from src.config.production import default_values as main_environment
-from src.config.testing import default_values as testing_environment
 
 if TYPE_CHECKING:
     from src.client import ClientWindow
@@ -22,10 +20,7 @@ class LoginWidget(FormClass, BaseClass):
     finished = QtCore.pyqtSignal(bool)
     request_quit = QtCore.pyqtSignal()
     remember = QtCore.pyqtSignal(bool)
-    environments = dict(
-        main=main_environment,
-        test=testing_environment,
-    )
+    environments = {env: config.defaults[env] for env in config.SELECTABLE_ENVIRONMENTS}
 
     def __init__(self, parent: ClientWindow, remember: bool = False) -> None:
         # TODO - init with the parent to inherit the stylesheet
@@ -92,18 +87,16 @@ class LoginWidget(FormClass, BaseClass):
             replay_host, replay_port, api_url,
         )
 
+        api_changed = Settings.get('api') != api_url
+        config.set_environment(self.environmentBox.currentData())
+
         Settings.set('lobby/host', host, persist=False)
         Settings.set('lobby/port', port, persist=False)
         Settings.set('chat/host', irc_host, persist=False)
         Settings.set('chat/port', irc_port, persist=False)
         Settings.set('replay_server/host', replay_host, persist=False)
         Settings.set('replay_server/port', replay_port, persist=False)
-        api_changed = Settings.get('api') != api_url
         Settings.set('api', api_url, persist=False)
-
-        env: str = self.environmentBox.currentData()
-        Settings.set("lobby/env", env)
-        config.environment = env
 
         self.accept()
         self.finished.emit(api_changed)
