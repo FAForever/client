@@ -115,6 +115,8 @@ def largest_preview_scale(screen: QScreen | None) -> int:
 
 
 def add_hillshade(image: QImage, heights: np.ndarray) -> None:
+    if image.isNull():
+        return
     step = max(1, heights.shape[1] // image.width())
     dy, dx = np.gradient(heights[::step, ::step], step)
     # unit vector towards the light: north-west, 45 degrees above the horizon

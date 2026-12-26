@@ -106,3 +106,9 @@ def test_hillshade_lights_north_west_slopes(application):
     add_hillshade(away, np.tile(np.arange(17, 0, -1, dtype=np.float32), (17, 1)))
     assert away.pixelColor(8, 8).red() < 95
     assert facing.pixelColor(8, 8).red() > 105
+
+
+def test_hillshade_skips_null_image(application):
+    image = QImage()
+    add_hillshade(image, np.zeros((17, 17), np.float32))
+    assert image.isNull()
