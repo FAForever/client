@@ -153,7 +153,9 @@ def test_map_preview_falls_back_to_2d(application, mocker, open_3d):
 def test_map_preview_3d_belongs_to_open_modal_window(application, mocker, open_3d):
     exec_, open_view = open_3d(prefer_3d=True)
     modal = QWidget()
+    modal.winId()
+    assert (handle := modal.windowHandle()) is not None
     mocker.patch.object(QApplication, "activeModalWidget", return_value=modal)
     show_map_preview(mocker.Mock(return_value=QPixmap(8, 8)), None, QWidget())
-    open_view.assert_called_once_with(modal.windowHandle())
+    open_view.assert_called_once_with(handle)
     exec_.assert_not_called()
