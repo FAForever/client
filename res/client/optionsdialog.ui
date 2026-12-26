@@ -1212,6 +1212,33 @@ Folders with favourite maps remain untouched</string>
                  </item>
                 </layout>
                </item>
+               <item>
+                <layout class="QHBoxLayout" name="mapPreviewLayout">
+                 <item>
+                  <widget class="QLabel" name="labelMapPreview">
+                   <property name="text">
+                    <string>Clicking a map preview opens:</string>
+                   </property>
+                  </widget>
+                 </item>
+                 <item>
+                  <widget class="QComboBox" name="comboMapPreview"/>
+                 </item>
+                 <item>
+                  <spacer name="mapPreviewSpacer">
+                   <property name="orientation">
+                    <enum>Qt::Orientation::Horizontal</enum>
+                   </property>
+                   <property name="sizeHint" stdset="0">
+                    <size>
+                     <width>40</width>
+                     <height>20</height>
+                    </size>
+                   </property>
+                  </spacer>
+                 </item>
+                </layout>
+               </item>
               </layout>
              </widget>
             </item>

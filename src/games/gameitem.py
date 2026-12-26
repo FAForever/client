@@ -1,6 +1,7 @@
 import html
 import os
 from datetime import timedelta
+from functools import partial
 
 import jinja2
 from PyQt6 import QtCore
@@ -12,7 +13,7 @@ from src.client.playercolors import PlayerColors
 from src.client.user import User
 from src.fa import maps
 from src.fa.maps_.preview import create_largest_preview
-from src.fa.maps_.previewdialog import MapPreviewDialog
+from src.fa.maps_.previewdialog import show_map_preview
 from src.games.gamemodelitem import GameModelItem
 from src.mapGenerator.mapgenManager import MapGeneratorManager
 from src.model.game import Game
@@ -95,10 +96,8 @@ class GameView(QtCore.QObject):
         if (mapfolder := maps.folderForMap(mapname)) is None:
             return
 
-        pixmap = create_largest_preview(self._view.screen(), mapfolder)
-        preview_dialog = MapPreviewDialog(pixmap)
-        preview_dialog.exec()
-        preview_dialog.deleteLater()
+        render = partial(create_largest_preview, self._view.screen(), mapfolder)
+        show_map_preview(render, mapfolder, self._view)
 
 
 class GameItemDelegate(StyledItemDelegate):
@@ -342,7 +341,7 @@ class GameItemFormatter:
 
         # Sort teams into a list
         # TODO - I believe there's a convention where team 1 is 'no team'
-        teamlist = sorted([indexed_team for indexed_team in teams.items()])
+        teamlist = sorted([*teams.items()])
         teamlist = [team for index, team in teamlist]
         return teamlist
 

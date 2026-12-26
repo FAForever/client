@@ -27,7 +27,7 @@ from src.client.user import User
 from src.config import Settings
 from src.fa import maps
 from src.fa.maps_.preview import create_largest_preview
-from src.fa.maps_.previewdialog import MapPreviewDialog
+from src.fa.maps_.previewdialog import show_map_preview
 from src.games.host_ui import HostGameDialogUi
 from src.games.mapgenoptionsdialog import MapGenDialog
 from src.model.game import Game
@@ -229,10 +229,8 @@ class HostGameWidget(QDialog):
         map_path = maps.folderForMap(map_info["folder_name"])
         if map_path is None:
             return
-        pixmap = create_largest_preview(self.screen(), map_path)
-        dialog = MapPreviewDialog(pixmap, self)
-        dialog.exec()
-        dialog.deleteLater()
+        render = partial(create_largest_preview, self.screen(), map_path)
+        show_map_preview(render, map_path, self)
 
     def show_hide_advanced_map_filters(self) -> None:
         self.ui.mapFiltersWidget.setVisible(not self.ui.mapFiltersWidget.isVisible())

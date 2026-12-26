@@ -1,0 +1,322 @@
+import numpy as np
+import pytest
+from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QImage
+from PyQt6.QtGui import QVector3D
+
+from src import config
+from src.fa.maps_.heightmap import Terrain
+from src.fa.maps_.props import MapProp
+from src.fa.maps_.viewer3d import AXES_SETTING
+from src.fa.maps_.viewer3d import FROM_WATER_SETTING
+from src.fa.maps_.viewer3d import GRID_STEP_SETTING
+from src.fa.maps_.viewer3d import HEIGHT_SCALE_SETTING
+from src.fa.maps_.viewer3d import PROPS_SETTING
+from src.fa.maps_.viewer3d import WRECKS_SETTING
+from src.fa.maps_.viewer3d import MapViewer3D
+from src.fa.maps_.viewer3d import PropMarkers
+from src.fa.maps_.viewer3d import TerrainGeometry
+from src.fa.maps_.viewer3d import ViewerOptions
+from src.fa.maps_.viewer3d import lattice
+from src.fa.maps_.viewer3d import light_rotation
+from src.fa.maps_.viewer3d import prop_kind
+from src.fa.maps_.viewer3d import prop_name
+from src.fa.maps_.viewer3d import tick_step
+from src.fa.maps_.viewer3d import ticks
+from src.fa.maps_.viewer3d import wreck_markers
+from src.fa.maps_.wrecks import Wreck
+
+FLOATS_PER_VERTEX = 8
+
+
+def vertices(geometry: TerrainGeometry) -> np.ndarray:
+    data = np.frombuffer(bytes(geometry.vertexData()), np.float32)
+    return data.reshape(-1, FLOATS_PER_VERTEX)
+
+
+def test_terrain_geometry_small_map(application):
+    heights = np.arange(9, dtype=np.float32).reshape(3, 3)
+    geometry = TerrainGeometry(heights)
+    verts = vertices(geometry)
+    assert len(verts) == 9
+    # two triangles per cell
+    assert len(bytes(geometry.indexData())) == 4 * 3 * 2 * 4
+    # position (x, height, z) and texture coordinates of the far corner
+    np.testing.assert_allclose(verts[-1][[0, 1, 2, 6, 7]], [2, 8, 2, 1, 1])
+    np.testing.assert_allclose(np.linalg.norm(verts[:, 3:6], axis=1), 1, rtol=1e-6)
+
+
+def test_terrain_geometry_downsamples_large_maps(application):
+    geometry = TerrainGeometry(np.zeros((2049, 2049), np.float32))
+    verts = vertices(geometry)
+    assert len(verts) == 257 * 257
+    # the far edge of the map is kept
+    assert verts[:, 0].max() == 2048
+    assert verts[:, 2].max() == 2048
+
+
+def test_light_shines_away_from_sun():
+    light = light_rotation((0.0, 2.0, 0.0)).rotatedVector(QVector3D(0, 0, -1))
+    assert light.distanceToPoint(QVector3D(0, -1, 0)) < 1e-6
+    light = light_rotation((0.6, 0.8, 0.0)).rotatedVector(QVector3D(0, 0, -1))
+    assert light.distanceToPoint(QVector3D(-0.6, -0.8, 0)) < 1e-6
+
+
+@pytest.mark.parametrize(
+    ("span", "count", "step"), [
+        (94, 6, 20), (1024, 6, 200), (50, 6, 10), (3, 6, 0.5), (14, 6, 2.5),
+    ],
+)
+def test_tick_step(span, count, step):
+    assert tick_step(span, count) == pytest.approx(step)
+
+
+def test_ticks():
+    assert ticks(0, 1024, 200) == [0, 200, 400, 600, 800, 1000]
+    assert ticks(10, 104, 20) == [20, 40, 60, 80, 100]
+    assert ticks(0, 40, 20) == [0, 20, 40]
+
+
+def lattice_labels(result, axis: str) -> list[str]:
+    side = {"height": lambda label: label["x"] < 0, "x": lambda label: label["z"] > 1024}
+    return [label["text"] for label in result.labels if side[axis](label)]
+
+
+@pytest.mark.parametrize(
+    ("height_scale", "levels"), [
+        (1, ["0", "100", "200"]),
+        (2, ["0", "50", "100", "150"]),
+        (5, ["0", "20", "40", "60", "80", "100", "120"]),
+    ],
+)
+def test_lattice_cells_are_cubes_once_scaled(height_scale, levels):
+    heights = np.full((1025, 1025), 30, np.float32)
+    heights[100, 100] = 104
+    result = lattice(Terrain(heights, 12.0, (0, 1, 0)), height_scale)
+    assert lattice_labels(result, "height") == levels
+    # 100 units wide at every scale, the height step times the scale
+    assert lattice_labels(result, "x") == [str(x) for x in range(0, 1001, 100)]
+    points = result.segments.reshape(-1, 3)
+    np.testing.assert_allclose(points.min(axis=0), [0, 0, 0])
+    np.testing.assert_allclose(points.max(axis=0), [1024, float(levels[-1]), 1024])
+
+
+def test_lattice_with_chosen_step():
+    heights = np.full((1025, 1025), 30, np.float32)
+    heights[100, 100] = 104
+    result = lattice(Terrain(heights, None, (0, 1, 0)), 5, 10)
+    levels = lattice_labels(result, "height")
+    # 30 to 104 in steps of 10, labels thinned to at most 12
+    assert levels[0] == "30" and levels[-1] == "110" and len(levels) <= 12
+    # cubes 10 * 5 = 50 wide, every other one labelled
+    assert lattice_labels(result, "x") == [str(x) for x in range(0, 1001, 100)]
+
+
+def map_options(height_scale: float, grid_step: float) -> ViewerOptions:
+    return ViewerOptions(
+        Terrain(np.zeros((1025, 1025), np.float32), None, (0, 1, 0)),
+        True, height_scale, grid_step,
+    )
+
+
+def test_grid_steps_too_dense_are_disabled(application):
+    steps = {step["text"]: step["enabled"] for step in map_options(2, 0).gridSteps}
+    # 1024 / (20 * 2) is more than 24 cubes along a side
+    assert steps == {
+        "Auto": True, "5": False, "10": False, "20": False,
+        "25": True, "50": True, "100": True, "200": True,
+    }
+
+
+def test_disabled_grid_step_is_refused(application):
+    options = map_options(2, 0)
+    options.gridStep = 10
+    assert options.gridStep == 0
+    options.gridStep = 25
+    assert options.gridStep == 25
+
+
+def test_grid_step_coarsens_with_height_scale(application):
+    options = map_options(5, 10)
+    assert options.gridStep == 10
+    options.heightScale = 2
+    assert options.gridStep == 25
+    options.heightScale = 1
+    assert options.gridStep == 50
+
+
+def test_unknown_saved_grid_step_falls_back_to_auto(application):
+    assert map_options(2, 7).gridStep == 0
+
+
+def test_lattice_counted_from_water():
+    heights = np.full((1025, 1025), 30, np.float32)
+    heights[0, 0] = 10
+    heights[100, 100] = 104
+    result = lattice(Terrain(heights, 24.0, (0, 1, 0)), 5, 20, origin=24.0)
+    assert lattice_labels(result, "height") == ["-20", "0", "20", "40", "60", "80"]
+    # the water surface is one of the levels
+    assert 24.0 in result.segments[:, :, 1]
+    assert (result.bottom, result.top) == (4.0, 104.0)
+
+
+def test_from_water_needs_water(application):
+    options = ViewerOptions(
+        Terrain(np.zeros((17, 17), np.float32), None, (0, 1, 0)), True, 1, 0, from_water=True,
+    )
+    assert options.fromWater is False
+    options.fromWater = True
+    assert options.fromWater is False
+    assert options.heightOrigin == 0
+
+
+def test_from_water_rebuilds_lattice(application):
+    options = ViewerOptions(
+        Terrain(np.full((17, 17), 30, np.float32), 24.0, (0, 1, 0)), True, 1, 0,
+    )
+    absolute = options.latticeLabels
+    options.fromWater = True
+    assert options.heightOrigin == 24.0
+    assert options.latticeLabels != absolute
+
+
+def test_lattice_covers_water():
+    heights = np.full((513, 513), 30, np.float32)
+    result = lattice(Terrain(heights, 2.0, (0, 1, 0)), 5)
+    assert result.bottom <= 2 < 30 <= result.top
+
+
+def test_lattice_on_flat_map():
+    result = lattice(Terrain(np.full((17, 17), 7, np.float32), None, (0, 1, 0)), 1)
+    assert result.top > result.bottom
+
+
+@pytest.fixture
+def settings(mocker):
+    mocker.patch.object(
+        config.Settings, "get", side_effect=lambda key, default=None, type=str: default,
+    )
+    return mocker.patch.object(config.Settings, "set")
+
+
+PROPS = [
+    MapProp("/env/evergreen/props/rocks/Rock01_prop.bp", 4.0, 4.0),
+    MapProp("/env/evergreen/props/trees/groups/Pine06_GroupA_prop.bp", 12.0, 8.0),
+]
+
+
+WRECKS = [Wreck("uel0202", 8.0, 4.0, optional=False), Wreck("xxx0000", 2.0, 2.0, optional=True)]
+
+
+def make_viewer(
+    props: list[MapProp] | None = None, wrecks: list[Wreck] | None = None,
+) -> MapViewer3D:
+    texture = QImage(16, 16, QImage.Format.Format_RGBA8888)
+    texture.fill(QColor("green"))
+    terrain = Terrain(np.zeros((17, 17), np.float32), 5.0, (0.6, 0.8, 0.0))
+    return MapViewer3D(terrain, texture, None, props, wrecks)
+
+
+def test_wreck_markers(application):
+    heights = np.arange(17 * 17, dtype=np.float32).reshape(17, 17)
+    pillar, unknown = wreck_markers(WRECKS, heights)
+    assert (pillar["x"], pillar["y"], pillar["z"]) == (8.0, 4 * 17 + 8, 4.0)
+    assert pillar["icon"] == "image://units/uel0202"
+    assert pillar["text"] == "x 8   z 4   wreck: T2 Heavy Tank: Pillar"
+    assert not pillar["optional"]
+    assert unknown["icon"] == ""
+    assert unknown["text"] == "x 2   z 2   wreck: xxx0000   (only with some lobby options)"
+
+
+def test_map_viewer_loads_wreck_icons(application, settings, caplog):
+    viewer = make_viewer(wrecks=WRECKS)
+    assert viewer.loaded()
+    icons = [
+        item for item in viewer.rootObject().childItems()
+        if item.property("source") is not None and not item.property("source").isEmpty()
+    ]
+    assert len(icons) == 1
+    assert icons[0].property("implicitWidth") == 64
+    assert not caplog.records
+    viewer.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("blueprint", "kind", "name"), [
+        ("/env/evergreen/props/rocks/Rock01_prop.bp", "rock", "rock01"),
+        ("/env/tundra/props/IceRockSm01_prop.bp", "rock", "icerocksm01"),
+        ("/env/evergreen/props/trees/groups/Pine06_GroupA_prop.bp", "tree", "pine06_groupa"),
+        ("/env/evergreen/props/logs/Log01_prop.bp", "tree", "log01"),
+        ("/env/tundra/props/Iceberg01_prop.bp", "other", "iceberg01"),
+    ],
+)
+def test_prop_kind_and_name(blueprint, kind, name):
+    assert prop_kind(blueprint) == kind
+    assert prop_name(blueprint) == name
+
+
+def test_prop_markers(application):
+    heights = np.full((17, 17), 3.0, np.float32)
+    markers = PropMarkers(PROPS, heights)
+    # 4 faces of 3 vertices with position and colour per prop
+    data = np.frombuffer(bytes(markers.geometry.vertexData()), np.float32).reshape(-1, 7)
+    assert len(data) == len(PROPS) * 12
+    assert data[:, 1].min() == 3.0
+    assert markers.nameAt(4.0, 4.05) == "rock: rock01"
+    assert markers.nameAt(12.0, 8.0) == "tree: pine06_groupa"
+    assert markers.nameAt(8.0, 15.0) == ""
+
+
+def test_map_viewer_loads_with_props(application, settings, caplog):
+    viewer = make_viewer(PROPS)
+    assert viewer.loaded()
+    assert viewer.props is not None
+    assert not caplog.records
+    viewer.deleteLater()
+
+
+def test_map_viewer_without_props(application, settings, qtlog):
+    for props in (None, []):
+        viewer = make_viewer(props)
+        assert viewer.props is None
+        assert viewer.rootObject().property("props") is None
+        viewer.deleteLater()
+    assert not [record.message for record in qtlog.records]
+
+
+def test_map_viewer_loads(application, settings, caplog):
+    viewer = make_viewer()
+    assert viewer.loaded()
+    assert not caplog.records
+    viewer.deleteLater()
+
+
+def test_height_scale_rebuilds_lattice(application, settings):
+    viewer = make_viewer()
+    before = viewer.options.latticeLabels
+    viewer.options.heightScale = 5.0
+    assert viewer.options.latticeLabels != before
+    assert viewer.rootObject().property("heightScale") == 5.0
+    viewer.deleteLater()
+
+
+def test_map_viewer_saves_settings_on_close(application, settings):
+    viewer = make_viewer()
+    assert viewer.options.showAxes is True
+    assert viewer.options.heightScale == 1.0
+    viewer.options.showAxes = False
+    viewer.options.heightScale = 3.5
+    viewer.options.gridStep = 5
+    viewer.options.fromWater = True
+    viewer.options.showProps = False
+    viewer.options.showWrecks = False
+    # only a shown window gets a close event
+    viewer.show()
+    viewer.close()
+    settings.assert_any_call(AXES_SETTING, False)
+    settings.assert_any_call(HEIGHT_SCALE_SETTING, 3.5)
+    settings.assert_any_call(GRID_STEP_SETTING, 5)
+    settings.assert_any_call(FROM_WATER_SETTING, True)
+    settings.assert_any_call(PROPS_SETTING, False)
+    settings.assert_any_call(WRECKS_SETTING, False)
+    viewer.deleteLater()

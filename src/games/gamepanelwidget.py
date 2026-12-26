@@ -1,3 +1,4 @@
+from functools import partial
 from typing import cast
 
 from PyQt6.QtCore import QEvent
@@ -31,7 +32,7 @@ from src.client.playercolors import PlayerColors
 from src.client.user import UserRelations
 from src.contextmenu.playercontextmenu import PlayerContextMenu
 from src.fa.maps_.preview import create_largest_preview
-from src.fa.maps_.previewdialog import MapPreviewDialog
+from src.fa.maps_.previewdialog import show_map_preview
 from src.mapGenerator.mapgenManager import MapGeneratorManager
 from src.mapGenerator.mapgenUtils import isGeneratedMap
 from src.model.game import Game
@@ -413,10 +414,8 @@ class GamePanelWidget(QWidget):
     def show_large_map_preview(self) -> None:
         if self.game is None or (map_folder := fa.maps.folderForMap(self.game.mapname)) is None:
             return
-        pixmap = create_largest_preview(self.screen(), map_folder)
-        preview_dialog = MapPreviewDialog(pixmap, cast(QWidget, self.parent()))
-        preview_dialog.exec()
-        preview_dialog.deleteLater()
+        render = partial(create_largest_preview, self.screen(), map_folder)
+        show_map_preview(render, map_folder, cast(QWidget, self.parent()))
 
     def join_game(self) -> None:
         if self.game is None:
