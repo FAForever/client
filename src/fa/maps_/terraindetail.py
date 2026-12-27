@@ -85,9 +85,6 @@ class ArrayTexture(QQuick3DTextureData):
     def __init__(self, texture: TextureBytes) -> None:
         super().__init__()
         self.setFormat(QQuick3DTextureData.Format.RGBA8)
-        self.set(texture)
-
-    def set(self, texture: TextureBytes) -> None:
         self.setSize(QSize(texture.width, texture.height))
         self.setHasTransparency(texture.transparent)
         self.setTextureData(texture.data)
@@ -167,14 +164,16 @@ class GpuLayers(QObject):
         self._decal_atlas = ArrayTexture(texture_bytes(np.zeros((1, 1, 4), np.uint8)))
         self._decal_geometry = DecalGeometry()
         self._has_decals = False
+        self._replaced: list[QObject] = []
 
     def add_decals(self, decals: GpuDecals) -> None:
-        self._normals.set(decals.normals)
+        self._replaced += [self._normals, self._decal_atlas, self._decal_geometry]
+        self._normals = ArrayTexture(decals.normals)
         if decals.atlas is not None and decals.mesh is not None:
-            self._decal_atlas.set(decals.atlas)
-            self._decal_geometry.set_mesh(decals.mesh)
+            self._decal_atlas = ArrayTexture(decals.atlas)
+            self._decal_geometry = DecalGeometry(decals.mesh)
             self._has_decals = True
-            self.decalsChanged.emit()
+        self.decalsChanged.emit()
 
     @pyqtProperty(list, constant=True)
     def strata(self) -> list[QQuick3DTextureData]:
@@ -196,15 +195,15 @@ class GpuLayers(QObject):
     def hasDecals(self) -> bool:
         return self._has_decals
 
-    @pyqtProperty(QQuick3DGeometry, constant=True)
+    @pyqtProperty(QQuick3DGeometry, notify=decalsChanged)
     def decalGeometry(self) -> QQuick3DGeometry:
         return self._decal_geometry
 
-    @pyqtProperty(QQuick3DTextureData, constant=True)
+    @pyqtProperty(QQuick3DTextureData, notify=decalsChanged)
     def decalAtlas(self) -> QQuick3DTextureData:
         return self._decal_atlas
 
-    @pyqtProperty(QQuick3DTextureData, constant=True)
+    @pyqtProperty(QQuick3DTextureData, notify=decalsChanged)
     def normals(self) -> QQuick3DTextureData:
         return self._normals
 
@@ -332,10 +331,13 @@ class DetailOptions(QObject):
         detail: int,
         texture_size: int,
         parent: QObject | None = None,
+        *,
+        retire: Callable[[QObject], None] = QObject.deleteLater,
     ) -> None:
         super().__init__(parent)
         self._source = source
         self._show = show
+        self._retire = retire
         self._shown = Detail.PREVIEW
         self._detail = Detail(detail) if detail in Detail else Detail.PREVIEW
         if not self._available(self._detail):
@@ -415,7 +417,7 @@ class DetailOptions(QObject):
         self._layers = layers or GpuLayers(None, self)
         self._shown = detail
         self.shownChanged.emit()
-        old.deleteLater()
+        self._retire(old)
 
     def cancel(self) -> None:
         self._generation += 1
