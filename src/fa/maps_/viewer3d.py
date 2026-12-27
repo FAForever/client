@@ -37,6 +37,7 @@ from src.fa.maps_.terraindetail import DetailOptions
 from src.fa.maps_.terraindetail import TerrainSource
 from src.fa.maps_.terrainmesh import COARSE_GRID_SIZE
 from src.fa.maps_.terrainmesh import TerrainGeometry
+from src.fa.maps_.terrainmesh import mesh_bytes
 from src.fa.maps_.terrainmesh import terrain_mesh
 from src.fa.maps_.wrecks import Wreck
 from src.replays.replaydetails.pixmaps import units_pixmaps
@@ -518,7 +519,8 @@ class MapViewer3D(QQuickView):
         self.resize(1200, 900)
 
         rows, cols = terrain.heights.shape
-        self._geometry = TerrainGeometry(terrain_mesh(terrain.heights, COARSE_GRID_SIZE))
+        mesh = terrain_mesh(terrain.heights, COARSE_GRID_SIZE)
+        self._geometry = TerrainGeometry(mesh_bytes(mesh.vertices, mesh.indices))
         self._texture = ImageTexture(texture)
         self.options = ViewerOptions(
             terrain,

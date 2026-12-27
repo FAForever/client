@@ -51,6 +51,10 @@ def _folder_index(folder: str) -> dict[str, str]:
     return index
 
 
+def _name(path: str) -> str:
+    return path.lower().replace("\\", "/").lstrip("/")
+
+
 class GameFiles:
     """Reads game paths like /env/layers/x.dds from a map's folder or the game's archives."""
 
@@ -69,8 +73,13 @@ class GameFiles:
             self._folders[folder] = _folder_index(path) if os.path.isdir(path) else {}
         return self._folders[folder].get(rest)
 
+    def scope(self, path: str) -> tuple:
+        if _name(path).startswith("maps/"):
+            return (self._map_dir,)
+        return self._archives
+
     def read(self, path: str) -> bytes | None:
-        name = path.lower().replace("\\", "/").lstrip("/")
+        name = _name(path)
         if not name:
             return None
         if name.startswith("maps/") and (file := self._map_file(name[5:])) is not None:

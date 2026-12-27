@@ -1,5 +1,7 @@
 import logging
 import math
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from enum import IntEnum
 from typing import NamedTuple
@@ -15,6 +17,7 @@ from src.fa.maps_.scmap import Surface
 from src.fa.maps_.scmap import Water
 from src.fa.maps_.terrainmesh import FINE_GRID_SIZE
 from src.fa.maps_.terrainmesh import TerrainMesh
+from src.fa.maps_.terrainmesh import grid_step
 from src.fa.maps_.terrainmesh import grid_triangles
 from src.fa.maps_.terrainmesh import terrain_mesh
 
@@ -32,6 +35,7 @@ CUBEMAP_UP = 2
 SKY_FRESNEL = 0.08
 # the largest mipmap level of strata given to the GPU
 GPU_STRATUM_SIZE = 1024
+TEXTURE_CACHE_BYTES = 256 * 1024 * 1024
 DECAL_TILE_SIZE = 512
 MIN_DECAL_TILE_SIZE = 64
 MAX_DECAL_ATLAS_SIZE = 4096
@@ -126,16 +130,33 @@ def bake_relief(
 
 
 class _Textures:
+    """Decoded textures, kept for the session as far as TEXTURE_CACHE_BYTES allow."""
+
+    _cache: OrderedDict[tuple, np.ndarray | None] = OrderedDict()
+    _cache_bytes = 0
+    _lock = threading.Lock()
+
     def __init__(self, files: GameFiles) -> None:
         self._files = files
-        self._decoded: dict[tuple[str, int, int, int], np.ndarray | None] = {}
 
     def get(self, path: str, width: float, height: float, face: int = 0) -> np.ndarray | None:
-        """The smallest mipmap level of at least width by height pixels."""
-        key = path.lower(), _power_of_two(width), _power_of_two(height), face
-        if key not in self._decoded:
-            self._decoded[key] = self._decode(path, key[1], key[2], face)
-        return self._decoded[key]
+        """RGBA bytes of the smallest mipmap level of at least width by height pixels."""
+        width, height = _power_of_two(width), _power_of_two(height)
+        key = self._files.scope(path), path.lower(), width, height, face
+        cache = _Textures._cache
+        with _Textures._lock:
+            if key in cache:
+                cache.move_to_end(key)
+                return cache[key]
+        texture = self._decode(path, width, height, face)
+        with _Textures._lock:
+            if key not in cache:
+                cache[key] = texture
+                _Textures._cache_bytes += 0 if texture is None else texture.nbytes
+                while _Textures._cache_bytes > TEXTURE_CACHE_BYTES and len(cache) > 1:
+                    _, dropped = cache.popitem(last=False)
+                    _Textures._cache_bytes -= 0 if dropped is None else dropped.nbytes
+        return texture
 
     def _decode(self, path: str, width: int, height: int, face: int) -> np.ndarray | None:
         if not path or (data := self._files.read(path)) is None:
@@ -143,7 +164,7 @@ class _Textures:
                 logger.debug("Map texture %s not found", path)
             return None
         try:
-            return decode_dds(data, (width, height), face).astype(np.float32)
+            return decode_dds(data, (width, height), face)
         except ValueError as e:
             logger.warning("Could not decode map texture %s: %s", path, e)
             return None
@@ -266,7 +287,6 @@ class SurfaceLayers(NamedTuple):
     # with the weights of missing or unused strata cleared
     masks: tuple[np.ndarray, np.ndarray]
     mesh: TerrainMesh
-    decals: DecalLayer | None
     # normal in RGB, how deep under water in A, from the surface (0) to the abyss
     normals: np.ndarray
     ramp: np.ndarray | None
@@ -285,7 +305,7 @@ def bake_layers(
     cancelled: Callable[[], bool] = lambda: False,
 ) -> SurfaceLayers | None:
     """
-    The strata at full resolution, colour decals for the GPU to draw and normals at size,
+    The strata at full resolution and normals at size, without decals, see bake_decals,
     or None if cancelled. fallback, stretched over the map, stands in for a missing lowest layer.
     """
     rows, cols = texture_shape(heights, size)
@@ -293,7 +313,7 @@ def bake_layers(
     strata: list[np.ndarray | None] = []
     for stratum in surface.strata:
         texture = textures.get(stratum.albedo, GPU_STRATUM_SIZE, GPU_STRATUM_SIZE)
-        strata.append(None if texture is None else _to_bytes(texture).astype(np.uint8))
+        strata.append(texture)
     scales = [stratum.scale for stratum in surface.strata]
     if strata[0] is None:
         strata[0] = fallback
@@ -305,14 +325,45 @@ def bake_layers(
         if texture is None:
             masks[i // 4][..., i % 4] = 0
 
-    details = _bake_details(heights, surface, textures, rows, cols, (NORMALS_DECAL,), cancelled)
+    details = _bake_details(heights, surface, textures, rows, cols, (), cancelled)
     if details is None:
         return None
     _, slopes, water_colors = details
-    mesh = terrain_mesh(heights, FINE_GRID_SIZE)
-    decals = _decal_layer(surface, textures, heights, mesh.step)
+    normals = _encode_normals(heights, surface, slopes)
+    map_size = float(heights.shape[1] - 1), float(heights.shape[0] - 1)
+    ramp, sky = water_colors if water_colors is not None else (None, np.zeros(3, np.float32))
+    return SurfaceLayers(
+        strata, scales, masks, terrain_mesh(heights, FINE_GRID_SIZE), normals, ramp,
+        tuple(sky.tolist()), surface, map_size,
+    )
+
+
+class DecalBake(NamedTuple):
+    normals: np.ndarray
+    decals: DecalLayer | None
+
+
+def bake_decals(
+    heights: np.ndarray,
+    surface: Surface,
+    files: GameFiles,
+    size: int,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> DecalBake | None:
+    """The decals to go with bake_layers, or None if cancelled."""
+    rows, cols = texture_shape(heights, size)
+    textures = _Textures(files)
+    details = _bake_details(heights, surface, textures, rows, cols, (NORMALS_DECAL,), cancelled)
+    if details is None:
+        return None
+    decals = _decal_layer(surface, textures, heights, grid_step(heights, FINE_GRID_SIZE))
     if cancelled():
         return None
+    return DecalBake(_encode_normals(heights, surface, details[1]), decals)
+
+
+def _encode_normals(heights: np.ndarray, surface: Surface, slopes: np.ndarray) -> np.ndarray:
+    rows, cols = slopes.shape[:2]
     normals = np.empty((rows, cols, 4), np.uint8)
     height_rows = _axis(rows, heights.shape[0], False)
     height_cols = _axis(cols, heights.shape[1], False)
@@ -329,12 +380,7 @@ def bake_layers(
             normals[chunk, :, 3] = _to_bytes(np.where(under, depth, 0) * 255)
         else:
             normals[chunk, :, 3] = 0
-    map_size = float(heights.shape[1] - 1), float(heights.shape[0] - 1)
-    ramp, sky = water_colors if water_colors is not None else (None, np.zeros(3, np.float32))
-    return SurfaceLayers(
-        strata, scales, masks, mesh, decals, normals, ramp, tuple(sky.tolist()), surface,
-        map_size,
-    )
+    return normals
 
 
 def _decal_layer(
@@ -389,22 +435,41 @@ def _decal_layer(
         xs = np.arange(i0, i1 + 1, dtype=np.float32) * step
         zs = np.arange(j0, j1 + 1, dtype=np.float32) * step
         local_x, local_z = frame.local(xs, zs)
-        shape = local_x.shape
+        u, v = local_x / frame.width, local_z / frame.depth
+        # only the cells it covers part of: where its place at their corners spans its own
+        cells = (
+            (_cell_corners(u, np.minimum) < 1) & (_cell_corners(u, np.maximum) > 0)
+            & (_cell_corners(v, np.minimum) < 1) & (_cell_corners(v, np.maximum) > 0)
+        )
+        if not cells.any():
+            continue
+        shape = u.shape
+        triangles = grid_triangles(*shape).reshape(*cells.shape, 6)[cells].ravel()
+        used = np.unique(triangles)
+        remap = np.zeros(u.size, np.uint32)
+        remap[used] = np.arange(count, count + len(used), dtype=np.uint32)
         vertices.append(
             np.column_stack((
-                np.broadcast_to(xs[None, :], shape).ravel(),
-                grid[j0:j1 + 1, i0:i1 + 1].ravel(),
-                np.broadcast_to(zs[:, None], shape).ravel(),
-                (local_x / frame.width).ravel(),
-                (local_z / frame.depth).ravel(),
-                np.broadcast_to(reach, (local_x.size, 6)),
+                np.broadcast_to(xs[None, :], shape).ravel()[used],
+                grid[j0:j1 + 1, i0:i1 + 1].ravel()[used],
+                np.broadcast_to(zs[:, None], shape).ravel()[used],
+                u.ravel()[used],
+                v.ravel()[used],
+                np.broadcast_to(reach, (len(used), 6)),
             )).astype(np.float32),
         )
-        indices.append(grid_triangles(*shape, count))
-        count += local_x.size
+        indices.append(remap[triangles])
+        count += len(used)
     if not vertices:
         return None
     return DecalLayer(atlas, np.concatenate(vertices), np.concatenate(indices))
+
+
+def _cell_corners(values: np.ndarray, reduce: np.ufunc) -> np.ndarray:
+    """reduce of the values at each grid cell's four corners."""
+    return reduce(
+        reduce(values[:-1, :-1], values[:-1, 1:]), reduce(values[1:, :-1], values[1:, 1:]),
+    )
 
 
 def _is_xp(surface: Surface) -> bool:
@@ -441,7 +506,7 @@ def _bake_details(
     if (water := surface.water) is None:
         return overlay, slopes, None
     texture = textures.get(water.ramp, WATER_RAMP_WIDTH, 1)
-    ramp = np.array(FALLBACK_WATER_RAMP, np.float32) if texture is None else texture[0]
+    ramp = np.array(FALLBACK_WATER_RAMP if texture is None else texture[0], np.float32)
     cube = textures.get(water.cubemap, 16, 16, CUBEMAP_UP)
     sky = np.array(FALLBACK_SKY, np.float32) if cube is None else cube[..., :3].mean(axis=(0, 1))
     return overlay, slopes, (ramp, sky)
@@ -538,6 +603,7 @@ def _draw_decal(
     texture = textures.get(decal.textures[0], width * pixels_per_unit, depth * pixels_per_unit)
     if texture is None:
         return
+    texture = texture.astype(np.float32)
     frame = _decal_frame(decal)
     x0, z0, cos, sin = frame.x0, frame.z0, frame.cos, frame.sin
     rows, cols = slopes.shape[:2]

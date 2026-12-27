@@ -17,11 +17,14 @@ from src.fa.maps_.scmap import Surface
 from src.fa.maps_.scmap import Water
 from src.fa.maps_.scmap import read_surface
 from src.fa.maps_.surfacebake import Detail
+from src.fa.maps_.surfacebake import bake_decals
 from src.fa.maps_.surfacebake import bake_layers
 from src.fa.maps_.surfacebake import bake_relief
 from src.fa.maps_.surfacebake import bake_surface
 from src.fa.maps_.surfacebake import texture_shape
 from src.fa.maps_.terraindetail import DetailOptions
+from src.fa.maps_.terraindetail import gpu_base
+from src.fa.maps_.terraindetail import gpu_decals
 from src.fa.maps_.viewer3d import DETAIL_SETTING
 from src.fa.maps_.viewer3d import MapViewer3D
 
@@ -368,7 +371,10 @@ def test_bake_layers_for_the_gpu(tmp_path):
     assert layers.masks[1][0, 0].tolist() == [0, 0, 0, 0]
     assert layers.normals[8, 8].tolist() == [128, 255, 128, 0]
     assert layers.mesh.step == 1 and len(layers.mesh.vertices) == 81
-    decals = layers.decals
+    assert layers.ramp is not None and len(layers.ramp) == 2
+    assert layers.map_size == (8.0, 8.0)
+    # decals come later
+    decals = bake_decals(FLAT, surface, folder.files, 16).decals
     assert (decals.atlas[..., 0] == 255).all() and (decals.atlas[..., 3] == 128).all()
     assert decals.vertices.shape == (9, 11) and len(decals.indices) == 2 * 2 * 6
     far = decals.vertices[-1]
@@ -376,8 +382,6 @@ def test_bake_layers_for_the_gpu(tmp_path):
     side = len(decals.atlas)
     inset = [0.5 / side, 0.5 / side, 1 - 1 / side, 1 - 1 / side]
     assert far[5:].tolist() == pytest.approx([*inset, 300, 0])
-    assert layers.ramp is not None and len(layers.ramp) == 2
-    assert layers.map_size == (8.0, 8.0)
 
 
 def test_gpu_decals_turn_like_baked_ones(tmp_path):
@@ -385,8 +389,7 @@ def test_gpu_decals_turn_like_baked_ones(tmp_path):
     texture = folder.texture("decal.dds", solid(RED))
     decal = Decal(1, [texture], (2, 0, 1), (4, 0, 4), (0, math.pi / 2, 0))
     surface = unlit_surface([])._replace(decals=[decal])
-    layers = bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))
-    vertices = layers.decals.vertices
+    vertices = bake_decals(FLAT, surface, folder.files, 16).decals.vertices
     at = {(round(x), round(z)): (u, v) for x, _, z, u, v in vertices[:, :5]}
     assert at[(4, 4)] == pytest.approx((0, 0), abs=1e-6)
     assert at[(4, 6)] == pytest.approx((1, 0), abs=1e-6)
@@ -440,6 +443,23 @@ class FakeSource:
             raise self.error
         return solid((int(detail), 0, 0, 255), 8)
 
+    def bake_decals(self, size, cancelled):
+        return None
+
+
+def gpu_source(surface: Surface, folder: MapFolder) -> FakeSource:
+    source = FakeSource()
+    layers = bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))
+    source.bake = lambda detail, size, cancelled: gpu_base(layers)
+    source.bake_decals = lambda size, cancelled: gpu_decals(
+        bake_decals(FLAT, surface, folder.files, size),
+    )
+    return source
+
+
+def red_decal(folder: MapFolder) -> Decal:
+    return Decal(1, [folder.texture("decal.dds", solid(RED))], (4, 0, 4), (2, 0, 2), (0, 0, 0), 300)
+
 
 @pytest.fixture
 def shown():
@@ -465,14 +485,16 @@ def test_detail_options_bake_and_show(application, qtbot, shown):
 
 
 def test_detail_options_show_gpu_layers(application, qtbot, shown, tmp_path):
-    source = FakeSource()
-    layers = bake_layers(FLAT, unlit_surface([]), MapFolder(tmp_path).files, 16, solid(BLUE))
-    source.bake = lambda detail, size, cancelled: layers
+    folder = MapFolder(tmp_path)
+    source = gpu_source(unlit_surface([])._replace(decals=[red_decal(folder)]), folder)
     options = DetailOptions(source, shown.append, Detail.GPU, 2048)
-    qtbot.waitUntil(lambda: not options.baking)
-    assert options.gpuShown and options.gameLighting
+    # the terrain first, then its decals
+    qtbot.waitUntil(lambda: options.gpuShown)
+    assert options.gameLighting
     assert len(options.gpuLayers.strata) == 10
     assert options.gpuLayers.mapSize.x() == 8
+    qtbot.waitUntil(lambda: not options.baking)
+    assert options.gpuLayers.hasDecals
     assert not shown
     options.detail = Detail.PREVIEW
     assert not options.gpuShown
@@ -508,15 +530,11 @@ def test_viewer_renders_gpu_detail(application, qtbot, qtlog, mocker, tmp_path):
     mocker.patch.object(config.Settings, "set")
     folder = MapFolder(tmp_path)
     lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
-    texture = folder.texture("decal.dds", solid(RED))
-    decal = Decal(1, [texture], (4, 0, 4), (2, 0, 2), (0, 0, 0), 300)
-    surface = unlit_surface([lower])._replace(water=Water(1.0, 0.0, ""), decals=[decal])
-    layers = bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))
-    assert layers.decals is not None
-    source = FakeSource()
-    source.bake = lambda detail, size, cancelled: layers
+    surface = unlit_surface([lower])._replace(water=Water(1.0, 0.0, ""), decals=[red_decal(folder)])
+    source = gpu_source(surface, folder)
     viewer = MapViewer3D(Terrain(FLAT, 1.0, (0, 1, 0)), source.preview, None, None, None, source)
-    qtbot.waitUntil(lambda: viewer.detail.gpuShown)
+    qtbot.waitUntil(lambda: viewer.detail.gpuShown and not viewer.detail.baking)
+    assert viewer.detail.gpuLayers.hasDecals
     viewer.show()
     assert not viewer.grabWindow().isNull()
     assert not [record.message for record in qtlog.records]

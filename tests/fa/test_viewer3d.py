@@ -12,6 +12,7 @@ from src.fa.maps_.props import MapProp
 from src.fa.maps_.terrainmesh import COARSE_GRID_SIZE
 from src.fa.maps_.terrainmesh import FINE_GRID_SIZE
 from src.fa.maps_.terrainmesh import TerrainGeometry
+from src.fa.maps_.terrainmesh import mesh_bytes
 from src.fa.maps_.terrainmesh import terrain_mesh
 from src.fa.maps_.viewer3d import AXES_SETTING
 from src.fa.maps_.viewer3d import DETAIL_SETTING
@@ -45,7 +46,7 @@ def vertices(geometry: TerrainGeometry) -> np.ndarray:
 
 def test_terrain_geometry_small_map(application):
     heights = np.arange(9, dtype=np.float32).reshape(3, 3)
-    geometry = TerrainGeometry(terrain_mesh(heights, COARSE_GRID_SIZE))
+    geometry = TerrainGeometry(mesh_bytes(*terrain_mesh(heights, COARSE_GRID_SIZE)[:2]))
     verts = vertices(geometry)
     assert len(verts) == 9
     # two triangles per cell
@@ -57,7 +58,8 @@ def test_terrain_geometry_small_map(application):
 
 @pytest.mark.parametrize(("size", "side"), [(COARSE_GRID_SIZE, 257), (FINE_GRID_SIZE, 1025)])
 def test_terrain_geometry_downsamples_large_maps(application, size, side):
-    geometry = TerrainGeometry(terrain_mesh(np.zeros((2049, 2049), np.float32), size))
+    mesh = terrain_mesh(np.zeros((2049, 2049), np.float32), size)
+    geometry = TerrainGeometry(mesh_bytes(mesh.vertices, mesh.indices))
     verts = vertices(geometry)
     assert len(verts) == side * side
     # the far edge of the map is kept
