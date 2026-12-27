@@ -31,6 +31,7 @@ from src.fa.maps_.scmap import read_surface
 from src.fa.maps_.surfacebake import DecalBake
 from src.fa.maps_.surfacebake import Detail
 from src.fa.maps_.surfacebake import SurfaceLayers
+from src.fa.maps_.surfacebake import TextureCache
 from src.fa.maps_.surfacebake import bake_decals
 from src.fa.maps_.surfacebake import bake_layers
 from src.fa.maps_.surfacebake import bake_relief
@@ -76,6 +77,7 @@ class TextureBytes(NamedTuple):
     height: int
     data: QByteArray
     transparent: bool
+    format: QQuick3DTextureData.Format = QQuick3DTextureData.Format.RGBA8
 
 
 def texture_bytes(array: np.ndarray) -> TextureBytes:
@@ -84,12 +86,21 @@ def texture_bytes(array: np.ndarray) -> TextureBytes:
     return TextureBytes(cols, rows, qbytes(array), bool((array[..., 3] < 255).any()))
 
 
-class ArrayTexture(QQuick3DTextureData):
-    def __init__(self) -> None:
-        super().__init__()
-        self.setFormat(QQuick3DTextureData.Format.RGBA8)
+def normal_bytes(normals: np.ndarray) -> tuple[TextureBytes, TextureBytes]:
+    rows, cols = normals.shape[1:]
+    r8 = QQuick3DTextureData.Format.R8
+    x, z = (TextureBytes(cols, rows, qbytes(plane), False, r8) for plane in normals)
+    return x, z
 
+
+def float_bytes(array: np.ndarray) -> TextureBytes:
+    rows, cols = array.shape[:2]
+    return TextureBytes(cols, rows, qbytes(array), False, QQuick3DTextureData.Format.RGBA32F)
+
+
+class ArrayTexture(QQuick3DTextureData):
     def set(self, texture: TextureBytes) -> None:
+        self.setFormat(texture.format)
         self.setSize(QSize(texture.width, texture.height))
         self.setHasTransparency(texture.transparent)
         self.setTextureData(texture.data)
@@ -99,7 +110,7 @@ class GpuBase(NamedTuple):
     strata: list[TextureBytes]
     masks: list[TextureBytes]
     mesh: MeshBytes
-    normals: TextureBytes
+    normals: tuple[TextureBytes, TextureBytes]
     ramp: TextureBytes | None
     scales: list[float]
     sky: tuple[float, float, float]
@@ -116,7 +127,7 @@ def gpu_base(layers: SurfaceLayers) -> GpuBase:
         [texture_bytes(empty if texture is None else texture) for texture in layers.strata],
         [texture_bytes(mask) for mask in layers.masks],
         mesh_bytes(layers.mesh.vertices, layers.mesh.indices),
-        texture_bytes(layers.normals),
+        normal_bytes(layers.normals),
         ramp,
         list(layers.scales),
         layers.sky,
@@ -126,32 +137,49 @@ def gpu_base(layers: SurfaceLayers) -> GpuBase:
 
 
 class GpuDecals(NamedTuple):
-    normals: TextureBytes
+    normals: tuple[TextureBytes, TextureBytes]
     atlas: TextureBytes | None
+    values: TextureBytes | None
     mesh: MeshBytes | None
 
 
 def gpu_decals(bake: DecalBake) -> GpuDecals:
-    decals = bake.decals
+    if (decals := bake.decals) is None:
+        return GpuDecals(normal_bytes(bake.normals), None, None, None)
     return GpuDecals(
-        texture_bytes(bake.normals),
-        None if decals is None else texture_bytes(decals.atlas),
-        None if decals is None else mesh_bytes(decals.vertices, decals.indices),
+        normal_bytes(bake.normals),
+        texture_bytes(decals.atlas),
+        float_bytes(decals.values),
+        mesh_bytes(decals.vertices, decals.indices),
     )
+
+
+class _BaseValues(NamedTuple):
+    scales: list[float]
+    sky: tuple[float, float, float]
+    surface: Surface
+    map_size: tuple[float, float]
+    has_ramp: bool
 
 
 def _empty_texture() -> TextureBytes:
     return texture_bytes(np.zeros((1, 1, 4), np.uint8))
 
 
+def _empty_values() -> TextureBytes:
+    return float_bytes(np.zeros((1, 1, 4), np.float32))
+
+
 def _empty_base() -> GpuBase:
     empty = np.zeros((1, 1, 4), np.uint8)
     black, white = (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
     surface = Surface("", 1.0, (0, 1, 0), black, white, black, [], [], (empty, empty))
-    mesh = terrain_mesh(np.zeros((2, 2), np.float32), 2)
+    mesh = terrain_mesh(np.zeros((2, 2), np.float32), 2, lit=False)
+    normals = np.full((2, 1, 1), 128, np.uint8)
     return gpu_base(
         SurfaceLayers(
-            [None] * 10, [1.0] * 10, (empty, empty), mesh, empty, None, (0, 0, 0), surface, (1, 1),
+            [None] * 10, [1.0] * 10, (empty, empty), mesh, normals, None, (0, 0, 0), surface,
+            (1, 1),
         ),
     )
 
@@ -171,10 +199,11 @@ class GpuLayers(QObject):
         self._strata = [ArrayTexture() for _ in range(STRATA)]
         self._masks = [ArrayTexture(), ArrayTexture()]
         empty = _empty_base()
-        self._geometry = TerrainGeometry(empty.mesh)
-        self._normals = ArrayTexture()
+        self._geometry = TerrainGeometry(empty.mesh, lit=False)
+        self._normals = ArrayTexture(), ArrayTexture()
         self._ramp = ArrayTexture()
         self._decal_atlas = ArrayTexture()
+        self._decal_values = ArrayTexture()
         self._decal_geometry = DecalGeometry()
         self._has_decals = False
         self.set_base(empty)
@@ -182,16 +211,19 @@ class GpuLayers(QObject):
     def set_base(self, base: GpuBase | None) -> None:
         """Shows base, without decals until they are added, or nothing for None."""
         base = base or _empty_base()
-        self._base = base
+        self._values = _BaseValues(
+            base.scales, base.sky, base.surface, base.map_size, base.ramp is not None,
+        )
         for texture, data in zip(self._strata, base.strata):
             texture.set(data)
         for texture, data in zip(self._masks, base.masks):
             texture.set(data)
         self._geometry.set_mesh(base.mesh)
-        self._normals.set(base.normals)
+        self._set_normals(base.normals)
         empty = _empty_texture()
         self._ramp.set(base.ramp or empty)
         self._decal_atlas.set(empty)
+        self._decal_values.set(_empty_values())
         self._decal_geometry.set_mesh(
             mesh_bytes(np.zeros((0, DECAL_VERTEX_FLOATS), np.float32), np.zeros(0, np.uint32)),
         )
@@ -199,10 +231,15 @@ class GpuLayers(QObject):
         self.changed.emit()
         self.decalsChanged.emit()
 
+    def _set_normals(self, normals: tuple[TextureBytes, TextureBytes]) -> None:
+        for texture, data in zip(self._normals, normals):
+            texture.set(data)
+
     def add_decals(self, decals: GpuDecals) -> None:
-        self._normals.set(decals.normals)
-        if decals.atlas is not None and decals.mesh is not None:
+        self._set_normals(decals.normals)
+        if decals.atlas is not None and decals.values is not None and decals.mesh is not None:
             self._decal_atlas.set(decals.atlas)
+            self._decal_values.set(decals.values)
             self._decal_geometry.set_mesh(decals.mesh)
             self._has_decals = True
             self.decalsChanged.emit()
@@ -213,7 +250,7 @@ class GpuLayers(QObject):
 
     @pyqtProperty(list, notify=changed)
     def scales(self) -> list[float]:
-        return list(self._base.scales)
+        return list(self._values.scales)
 
     @pyqtProperty(list, constant=True)
     def masks(self) -> list[QQuick3DTextureData]:
@@ -236,8 +273,16 @@ class GpuLayers(QObject):
         return self._decal_atlas
 
     @pyqtProperty(QQuick3DTextureData, constant=True)
-    def normals(self) -> QQuick3DTextureData:
-        return self._normals
+    def decalValues(self) -> QQuick3DTextureData:
+        return self._decal_values
+
+    @pyqtProperty(QQuick3DTextureData, constant=True)
+    def normalX(self) -> QQuick3DTextureData:
+        return self._normals[0]
+
+    @pyqtProperty(QQuick3DTextureData, constant=True)
+    def normalZ(self) -> QQuick3DTextureData:
+        return self._normals[1]
 
     @pyqtProperty(QQuick3DTextureData, constant=True)
     def ramp(self) -> QQuick3DTextureData:
@@ -245,50 +290,55 @@ class GpuLayers(QObject):
 
     @pyqtProperty(QVector2D, notify=changed)
     def mapSize(self) -> QVector2D:
-        return QVector2D(*self._base.map_size)
+        return QVector2D(*self._values.map_size)
 
     @pyqtProperty(bool, notify=changed)
     def hasWater(self) -> bool:
-        return self._base.ramp is not None
+        return self._values.has_ramp
+
+    @pyqtProperty(QVector2D, notify=changed)
+    def waterLevels(self) -> QVector2D:
+        water = self._values.surface.water
+        return QVector2D(water.elevation, water.abyss_elevation) if water else QVector2D()
 
     @pyqtProperty(QVector3D, notify=changed)
     def surfaceColor(self) -> QVector3D:
-        water = self._base.surface.water
+        water = self._values.surface.water
         return QVector3D(*water.surface_color) if water is not None else QVector3D()
 
     @pyqtProperty(QVector2D, notify=changed)
     def colorLerp(self) -> QVector2D:
-        water = self._base.surface.water
+        water = self._values.surface.water
         return QVector2D(*water.color_lerp) if water is not None else QVector2D()
 
     @pyqtProperty(QVector3D, notify=changed)
     def skyColor(self) -> QVector3D:
-        return QVector3D(*self._base.sky) / 255
+        return QVector3D(*self._values.sky) / 255
 
     @pyqtProperty(float, notify=changed)
     def skyAmount(self) -> float:
-        water = self._base.surface.water
+        water = self._values.surface.water
         return sky_amount(water) if water is not None else 0.0
 
     @pyqtProperty(float, notify=changed)
     def lightingMultiplier(self) -> float:
-        return self._base.surface.lighting_multiplier
+        return self._values.surface.lighting_multiplier
 
     @pyqtProperty(QVector3D, notify=changed)
     def sunDirection(self) -> QVector3D:
-        return QVector3D(*self._base.surface.sun_direction).normalized()
+        return QVector3D(*self._values.surface.sun_direction).normalized()
 
     @pyqtProperty(QVector3D, notify=changed)
     def sunColor(self) -> QVector3D:
-        return QVector3D(*self._base.surface.sun_color)
+        return QVector3D(*self._values.surface.sun_color)
 
     @pyqtProperty(QVector3D, notify=changed)
     def sunAmbience(self) -> QVector3D:
-        return QVector3D(*self._base.surface.sun_ambience)
+        return QVector3D(*self._values.surface.sun_ambience)
 
     @pyqtProperty(QVector3D, notify=changed)
     def shadowColor(self) -> QVector3D:
-        return QVector3D(*self._base.surface.shadow_color)
+        return QVector3D(*self._values.surface.shadow_color)
 
 
 class TerrainSource:
@@ -302,10 +352,13 @@ class TerrainSource:
             self.preview = load_map_data(os.path.dirname(scmap)).image
         except Exception as e:
             logger.warning("Could not read map preview of %s: %s", scmap, e)
+            self.preview = QImage()
+        if self.preview.isNull():
             self.preview = QImage(1, 1, QImage.Format.Format_RGBA8888)
             self.preview.fill(QColor("gray"))
         self._plain = image_array(self.preview)
         self._surface: Surface | None = None
+        self._textures: TextureCache = {}
 
     def _read_surface(self) -> Surface:
         if self._surface is None:
@@ -331,11 +384,12 @@ class TerrainSource:
             if detail == Detail.GPU:
                 layers = bake_layers(
                     self._terrain.heights, surface, files, size, self._plain, cancelled,
+                    self._textures,
                 )
                 return None if layers is None else gpu_base(layers)
             return bake_surface(
                 self._terrain.heights, surface, files, size, detail == Detail.DECALS, self._plain,
-                cancelled,
+                cancelled, self._textures,
             )
         finally:
             files.close()
@@ -344,7 +398,9 @@ class TerrainSource:
         files = GameFiles(os.path.dirname(self._scmap), self._archives)
         try:
             surface = self._read_surface()
-            decals = bake_decals(self._terrain.heights, surface, files, size, cancelled)
+            decals = bake_decals(
+                self._terrain.heights, surface, files, size, cancelled, self._textures,
+            )
             return None if decals is None else gpu_decals(decals)
         finally:
             files.close()
@@ -354,14 +410,14 @@ def _describe(result: np.ndarray | GpuBase | GpuDecals) -> str:
     if isinstance(result, np.ndarray):
         mean = result[..., :3].reshape(-1, 3).mean(axis=0).round().tolist()
         return f"{result.shape[1]}x{result.shape[0]} image, average colour {mean}"
-    normals = f"normals {result.normals.width}x{result.normals.height}"
+    normals = f"normals {result.normals[0].width}x{result.normals[0].height}"
     if isinstance(result, GpuDecals):
         if result.atlas is None or result.mesh is None:
             return f"{normals}, no colour decals"
         vertices = result.mesh.vertices.size() // (DECAL_VERTEX_FLOATS * 4)
         atlas = f"{result.atlas.width}x{result.atlas.height}"
         return f"{normals}, colour decals: {vertices} vertices, {atlas} atlas"
-    vertices = result.mesh.vertices.size() // (8 * 4)
+    vertices = result.mesh.vertices.size() // (3 * 4)
     strata = [f"{texture.width}x{texture.height}" for texture in result.strata]
     return (
         f"mesh of {vertices} vertices from {result.mesh.low} to {result.mesh.high}, {normals}, "

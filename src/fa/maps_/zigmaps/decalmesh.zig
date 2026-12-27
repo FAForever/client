@@ -1,7 +1,7 @@
 const std = @import("std");
 
 pub const DECAL_FLOATS = 12;
-pub const VERTEX_FLOATS = 11;
+pub const VERTEX_FLOATS = 5;
 
 pub const Mesh = struct {
     vertices: std.ArrayList(f32) = .empty,
@@ -100,15 +100,13 @@ pub fn build(
                 if (remap.items[local] == std.math.maxInt(u32)) continue;
                 remap.items[local] = count;
                 count += 1;
-                const place = places.items[local];
                 try mesh.vertices.appendSlice(allocator, &.{
                     @floatFromInt((first_col + c) * step),
                     grid[(first_row + r) * cols + first_col + c],
                     @floatFromInt((first_row + r) * step),
-                    place[0],
-                    place[1],
+                    @floatFromInt(at / DECAL_FLOATS),
+                    0,
                 });
-                try mesh.vertices.appendSlice(allocator, decal[6..12]);
             }
         }
         for (0..down - 1) |r| {

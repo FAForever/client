@@ -8,7 +8,7 @@ lazy import numpy as np
 
 COARSE_GRID_SIZE = 257
 FINE_GRID_SIZE = 1025
-DECAL_VERTEX_FLOATS = 11
+DECAL_VERTEX_FLOATS = 5
 
 
 class TerrainMesh(NamedTuple):
@@ -33,20 +33,26 @@ def grid_triangles(rows: int, cols: int, first: int = 0) -> np.ndarray:
     ).ravel()
 
 
-def terrain_mesh(heights: np.ndarray, max_size: int) -> TerrainMesh:
+def grid_strip(rows: int, cols: int) -> np.ndarray:
+    index = np.arange(rows * cols, dtype=np.uint32).reshape(rows, cols)
+    pairs = np.stack((index[:-1], index[1:]), axis=-1).reshape(rows - 1, 2 * cols)
+    joined = np.concatenate((pairs[:, :1], pairs, pairs[:, -1:]), axis=1)
+    return joined.ravel()[1:-1]
+
+
+def terrain_mesh(heights: np.ndarray, max_size: int, lit: bool = True) -> TerrainMesh:
     step = grid_step(heights, max_size)
     heights = heights[::step, ::step]
     rows, cols = heights.shape
     z, x = np.mgrid[0:rows, 0:cols].astype(np.float32)
-    dz, dx = np.gradient(heights, step)
-    normals = np.dstack((-dx, np.ones_like(heights), -dz))
-    normals /= np.linalg.norm(normals, axis=2, keepdims=True)
-    vertices = np.dstack((
-        x * step, heights, z * step,
-        normals,
-        x / (cols - 1), z / (rows - 1),
-    )).astype(np.float32).reshape(-1, 8)
-    return TerrainMesh(vertices, grid_triangles(rows, cols), step)
+    columns = [x * step, heights, z * step]
+    if lit:
+        dz, dx = np.gradient(heights, step)
+        normals = np.dstack((-dx, np.ones_like(heights), -dz))
+        normals /= np.linalg.norm(normals, axis=2, keepdims=True)
+        columns += [normals, x / (cols - 1), z / (rows - 1)]
+    vertices = np.dstack(columns).astype(np.float32).reshape(rows * cols, -1)
+    return TerrainMesh(vertices, grid_strip(rows, cols), step)
 
 
 class MeshBytes(NamedTuple):
@@ -83,25 +89,21 @@ class _MeshGeometry(QQuick3DGeometry):
 
 
 class TerrainGeometry(_MeshGeometry):
-    def __init__(self, mesh: MeshBytes) -> None:
+    def __init__(self, mesh: MeshBytes, lit: bool = True) -> None:
         super().__init__()
         attribute = QQuick3DGeometry.Attribute
         f32 = attribute.ComponentType.F32Type
-        self.setPrimitiveType(QQuick3DGeometry.PrimitiveType.Triangles)
-        self.setStride(8 * 4)
+        self.setPrimitiveType(QQuick3DGeometry.PrimitiveType.TriangleStrip)
+        self.setStride((8 if lit else 3) * 4)
         self.addAttribute(attribute.Semantic.PositionSemantic, 0, f32)
-        self.addAttribute(attribute.Semantic.NormalSemantic, 12, f32)
-        self.addAttribute(attribute.Semantic.TexCoord0Semantic, 24, f32)
+        if lit:
+            self.addAttribute(attribute.Semantic.NormalSemantic, 12, f32)
+            self.addAttribute(attribute.Semantic.TexCoord0Semantic, 24, f32)
         self.addAttribute(attribute.Semantic.IndexSemantic, 0, attribute.ComponentType.U32Type)
         self.set_mesh(mesh)
 
 
 class DecalGeometry(_MeshGeometry):
-    """
-    Vertices with their position, place on their decal (UV0), its tile in an atlas (color)
-    and its cut-off and near cut-off (UV1).
-    """
-
     def __init__(self, mesh: MeshBytes | None = None) -> None:
         super().__init__()
         attribute = QQuick3DGeometry.Attribute
@@ -110,8 +112,6 @@ class DecalGeometry(_MeshGeometry):
         self.setStride(DECAL_VERTEX_FLOATS * 4)
         self.addAttribute(attribute.Semantic.PositionSemantic, 0, f32)
         self.addAttribute(attribute.Semantic.TexCoord0Semantic, 12, f32)
-        self.addAttribute(attribute.Semantic.ColorSemantic, 20, f32)
-        self.addAttribute(attribute.Semantic.TexCoord1Semantic, 36, f32)
         self.addAttribute(attribute.Semantic.IndexSemantic, 0, attribute.ComponentType.U32Type)
         if mesh is not None:
             self.set_mesh(mesh)

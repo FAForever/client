@@ -111,9 +111,18 @@ CustomMaterial {
             mipFilter: Texture.Linear
         }
     }
-    property TextureInput normals: TextureInput {
+    property TextureInput normalX: TextureInput {
         texture: Texture {
-            textureData: material.layers.normals
+            textureData: material.layers.normalX
+            tilingModeHorizontal: Texture.ClampToEdge
+            tilingModeVertical: Texture.ClampToEdge
+            generateMipmaps: true
+            mipFilter: Texture.Linear
+        }
+    }
+    property TextureInput normalZ: TextureInput {
+        texture: Texture {
+            textureData: material.layers.normalZ
             tilingModeHorizontal: Texture.ClampToEdge
             tilingModeVertical: Texture.ClampToEdge
             generateMipmaps: true
@@ -132,6 +141,7 @@ CustomMaterial {
 
     property vector2d mapSize: layers.mapSize
     property real hasWater: layers.hasWater ? 1 : 0
+    property vector2d waterLevels: layers.waterLevels
     property vector3d surfaceColor: layers.surfaceColor
     property vector2d colorLerp: layers.colorLerp
     property vector3d skyColor: layers.skyColor

@@ -73,11 +73,6 @@ class GameFiles:
             self._folders[folder] = _folder_index(path) if os.path.isdir(path) else {}
         return self._folders[folder].get(rest)
 
-    def scope(self, path: str) -> tuple:
-        if _name(path).startswith("maps/"):
-            return (self._map_dir,)
-        return self._archives
-
     def read(self, path: str) -> bytes | None:
         name = _name(path)
         if not name:

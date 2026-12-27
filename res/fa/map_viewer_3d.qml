@@ -100,10 +100,8 @@ View3D {
         scale: Qt.vector3d(1, view.heightScale, 1)
 
         Model {
-            id: terrain
             // every height of the map with the GPU's detail
             geometry: view.gpuDetail ? view.detail.gpuLayers.geometry : view.terrainGeometry
-            pickable: true
             materials: view.gpuDetail ? detailMaterial.object : plainMaterial
         }
 
@@ -293,19 +291,28 @@ View3D {
             readout.text = view.hoveredText
             return
         }
-        const result = hover.hovered
-            ? view.pick(hover.point.position.x, hover.point.position.y) : null
-        if (result === null || (result.objectHit !== terrain && result.objectHit !== propMarkers)) {
+        if (!hover.hovered) {
             readout.text = ""
             return
         }
-        const position = result.scenePosition
-        const coordinates = `x ${position.x.toFixed(0)}   z ${position.z.toFixed(0)}`
-        if (result.objectHit === propMarkers) {
-            readout.text = `${coordinates}   ${view.props.nameAt(position.x, position.z)}`
+        const x = hover.point.position.x, y = hover.point.position.y
+        const near = view.mapTo3DScene(Qt.vector3d(x, y, 0))
+        const ground = view.options.terrainPoint(near, view.mapTo3DScene(Qt.vector3d(x, y, 100)))
+        const prop = view.pick(x, y)
+        const groundDistance = !ground ? Infinity : camera.scenePosition.minus(
+            Qt.vector3d(ground.x, ground.y * view.heightScale, ground.z)).length()
+        if (prop.objectHit === propMarkers && prop.distance <= groundDistance) {
+            const position = prop.scenePosition
+            readout.text = `x ${position.x.toFixed(0)}   z ${position.z.toFixed(0)}   `
+                + view.props.nameAt(position.x, position.z)
             return
         }
-        const height = position.y / view.heightScale
+        if (!ground) {
+            readout.text = ""
+            return
+        }
+        const coordinates = `x ${ground.x.toFixed(0)}   z ${ground.z.toFixed(0)}`
+        const height = ground.y
         const depth = view.hasWater ? view.waterElevation - height : 0
         let levels
         if (!view.options.fromWater) {

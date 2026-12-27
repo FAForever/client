@@ -217,31 +217,26 @@ fn lightRows(
     }
 }
 
-pub fn encodeNormals(out: []u8, rows: usize, cols: usize, slopes: []const f32, heights: Grid, water: ?Water) void {
-    const Context = struct { out: []u8, rows: usize, cols: usize, slopes: []const f32, heights: Grid, water: ?Water };
-    const context = Context{ .out = out, .rows = rows, .cols = cols, .slopes = slopes, .heights = heights, .water = water };
+pub fn encodeNormals(out: []u8, rows: usize, cols: usize, slopes: []const f32) void {
+    const Context = struct { out: []u8, cols: usize, slopes: []const f32 };
+    const context = Context{ .out = out, .cols = cols, .slopes = slopes };
     common.forRows(rows, context, struct {
         fn work(c: Context, first: usize, end: usize) void {
-            normalRows(c.out, c.rows, c.cols, c.slopes, c.heights, c.water, first, end);
+            normalRows(c.out, c.cols, c.slopes, first, end);
         }
     }.work);
 }
 
-fn normalRows(out: []u8, rows: usize, cols: usize, slopes: []const f32, heights: Grid, water: ?Water, first: usize, end: usize) void {
+fn normalRows(out: []u8, cols: usize, slopes: []const f32, first: usize, end: usize) void {
+    const plane = out.len / 2;
     for (first..end) |r| {
-        const height_row = Axis.at(r, rows, heights.rows(), false);
         for (0..cols) |c| {
             const pixel = r * cols + c;
             const x = slopes[pixel * 2];
             const z = slopes[pixel * 2 + 1];
             const length = @sqrt(1 + x * x + z * z);
-            const normal = [3]f32{ x / length, 1 / length, z / length };
-            for (0..3) |i| out[pixel * 4 + i] = common.toByte(normal[i] * 127.5 + 127.5);
-            out[pixel * 4 + 3] = 0;
-            if (water) |w| {
-                const height = heights.at(0, height_row, Axis.at(c, cols, heights.cols, false));
-                if (depthAt(w, height)) |depth| out[pixel * 4 + 3] = common.toByte(depth * 255);
-            }
+            out[pixel] = common.toByte(x / length * 127.5 + 127.5);
+            out[plane + pixel] = common.toByte(z / length * 127.5 + 127.5);
         }
     }
 }

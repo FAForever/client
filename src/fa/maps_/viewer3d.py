@@ -2,14 +2,18 @@ import json
 import logging
 import math
 import os
+import sys
 from functools import lru_cache
 from typing import NamedTuple
+lazy import ctypes
 
 from PyQt6.QtCore import QObject
 from PyQt6.QtCore import QPointF
 from PyQt6.QtCore import QSize
 from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QTimer
 from PyQt6.QtCore import QUrl
+from PyQt6.QtCore import QVariant
 from PyQt6.QtCore import pyqtProperty
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtCore import pyqtSlot
@@ -55,6 +59,7 @@ TEXTURE_SIZE_SETTING = "mapPreview/textureSize3d"
 PROP_COLORS = {"rock": (0.36, 0.80, 0.36), "tree": (0.90, 0.78, 0.29), "other": (0.62, 0.62, 0.62)}
 PROP_FACE_SHADES = (1.0, 0.8, 0.65, 0.85)
 LATTICE_COLUMNS = 12
+TERRAIN_HIT_STEP = 0.5
 GRID_STEPS = (5, 10, 20, 25, 50, 100, 200)
 MAX_LATTICE_COLUMNS = 24
 MAX_LATTICE_LEVELS = 256
@@ -274,6 +279,46 @@ def height_range(terrain: Terrain) -> tuple[float, float]:
     return low, high
 
 
+def _ground(heights: np.ndarray, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+    rows, cols = heights.shape
+    x, z = np.clip(x, 0, cols - 1), np.clip(z, 0, rows - 1)
+    i, j = np.minimum(x.astype(int), cols - 2), np.minimum(z.astype(int), rows - 2)
+    fx, fz = x - i, z - j
+    top = heights[j, i] * (1 - fx) + heights[j, i + 1] * fx
+    bottom = heights[j + 1, i] * (1 - fx) + heights[j + 1, i + 1] * fx
+    return top * (1 - fz) + bottom * fz
+
+
+def terrain_hit(
+    heights: np.ndarray,
+    origin: tuple[float, float, float],
+    direction: tuple[float, float, float],
+) -> tuple[float, float, float] | None:
+    rows, cols = heights.shape
+    start = np.array(origin, np.float64)
+    step = np.array(direction, np.float64)
+    step[step == 0] = 1e-12
+    low = np.array((0, heights.min(), 0))
+    high = np.array((cols - 1, heights.max(), rows - 1))
+    first, last = (low - start) / step, (high - start) / step
+    near = max(np.minimum(first, last).max(), 0.0)
+    far = np.maximum(first, last).min()
+    if near > far:
+        return None
+    count = math.ceil((far - near) * np.linalg.norm(step) / TERRAIN_HIT_STEP) + 2
+    ts = np.linspace(near, far, count)
+    points = start + ts[:, None] * step
+    above = points[:, 1] - _ground(heights, points[:, 0], points[:, 2])
+    if not (below := above <= 0).any():
+        return None
+    hit = int(below.argmax())
+    t = ts[hit]
+    if hit > 0:
+        t -= (ts[hit] - ts[hit - 1]) * above[hit] / (above[hit] - above[hit - 1])
+    x, _, z = start + t * step
+    return float(x), float(_ground(heights, np.array([x]), np.array([z]))[0]), float(z)
+
+
 def every_nth(values: list[float], count: int) -> list[float]:
     return values[::math.ceil(len(values) / count)]
 
@@ -483,9 +528,34 @@ class ViewerOptions(QObject):
     def latticeTop(self) -> float:
         return self._lattice.top
 
+    @pyqtSlot(QVector3D, QVector3D, result=QVariant)
+    def terrainPoint(self, origin: QVector3D, through: QVector3D) -> QVector3D | None:
+        scale = QVector3D(1, self._height_scale, 1)
+        start, direction = origin / scale, (through - origin) / scale
+        hit = terrain_hit(
+            self._terrain.heights,
+            (start.x(), start.y(), start.z()),
+            (direction.x(), direction.y(), direction.z()),
+        )
+        return None if hit is None else QVector3D(*hit)
+
 
 def light_rotation(sun_direction: tuple[float, float, float]) -> QQuaternion:
     return QQuaternion.rotationTo(QVector3D(0, 0, -1), -QVector3D(*sun_direction).normalized())
+
+
+def release_freed_memory() -> None:
+    """Gives the system back memory a closed view freed, which glibc keeps for reuse."""
+    if sys.platform != "linux":
+        return
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
+def _release_after_destruction() -> None:
+    QTimer.singleShot(0, release_freed_memory)
 
 
 class MapViewer3D(QQuickView):
@@ -569,6 +639,7 @@ class MapViewer3D(QQuickView):
         self.closing.connect(self.save_settings)
         if self.detail is not None:
             self.closing.connect(self.detail.cancel)
+        self.destroyed.connect(_release_after_destruction)
 
     def log_warnings(self, warnings: list[QQmlError]) -> None:
         for warning in warnings:

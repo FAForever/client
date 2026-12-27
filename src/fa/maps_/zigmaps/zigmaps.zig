@@ -262,27 +262,16 @@ fn light_surface(_: [*c]py.PyObject, args: [*c]py.PyObject) callconv(.c) [*c]py.
 fn encode_normals(_: [*c]py.PyObject, args: [*c]py.PyObject) callconv(.c) [*c]py.PyObject {
     var out: Buffer(u8) = undefined;
     var slopes: Buffer(f32) = undefined;
-    var heights: Buffer(f32) = undefined;
-    var water_values: Buffer(f32) = undefined;
-    var ramp: Buffer(f32) = undefined;
     var cols: py.Py_ssize_t = 0;
-    var heights_cols: py.Py_ssize_t = 0;
-    if (py.PyArg_ParseTuple(
-        args, "w*ny*y*ny*y*", &out.view, &cols, &slopes.view, &heights.view, &heights_cols,
-        &water_values.view, &ramp.view,
-    ) == 0) return null;
+    if (py.PyArg_ParseTuple(args, "w*ny*", &out.view, &cols, &slopes.view) == 0) return null;
     defer out.release();
     defer slopes.release();
-    defer heights.release();
-    defer water_values.release();
-    defer ramp.release();
     if (cols <= 0) return valueError("bad arguments");
     const c: usize = @intCast(cols);
-    const rows = out.items().len / (c * 4);
-    if (rows * c * 4 != out.items().len or slopes.items().len != rows * c * 2) return valueError("image sizes");
-    const height_grid = floatGrid(&heights, heights_cols, 1) orelse return valueError("heights size");
+    const rows = out.items().len / (c * 2);
+    if (rows * c * 2 != out.items().len or slopes.items().len != rows * c * 2) return valueError("image sizes");
     const state = py.PyEval_SaveThread();
-    surface.encodeNormals(out.items(), rows, c, slopes.items(), height_grid, water(water_values.items(), ramp.items()));
+    surface.encodeNormals(out.items(), rows, c, slopes.items());
     py.PyEval_RestoreThread(state);
     return none();
 }

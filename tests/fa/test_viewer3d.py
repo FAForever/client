@@ -12,6 +12,8 @@ from src.fa.maps_.props import MapProp
 from src.fa.maps_.terrainmesh import COARSE_GRID_SIZE
 from src.fa.maps_.terrainmesh import FINE_GRID_SIZE
 from src.fa.maps_.terrainmesh import TerrainGeometry
+from src.fa.maps_.terrainmesh import grid_strip
+from src.fa.maps_.terrainmesh import grid_triangles
 from src.fa.maps_.terrainmesh import mesh_bytes
 from src.fa.maps_.terrainmesh import terrain_mesh
 from src.fa.maps_.viewer3d import AXES_SETTING
@@ -31,6 +33,7 @@ from src.fa.maps_.viewer3d import light_rotation
 from src.fa.maps_.viewer3d import map_markers
 from src.fa.maps_.viewer3d import prop_kind
 from src.fa.maps_.viewer3d import prop_name
+from src.fa.maps_.viewer3d import terrain_hit
 from src.fa.maps_.viewer3d import tick_step
 from src.fa.maps_.viewer3d import ticks
 from src.fa.maps_.viewer3d import wreck_markers
@@ -49,8 +52,7 @@ def test_terrain_geometry_small_map(application):
     geometry = TerrainGeometry(mesh_bytes(*terrain_mesh(heights, COARSE_GRID_SIZE)[:2]))
     verts = vertices(geometry)
     assert len(verts) == 9
-    # two triangles per cell
-    assert len(bytes(geometry.indexData())) == 4 * 3 * 2 * 4
+    assert len(bytes(geometry.indexData())) == (2 * (2 * 3 + 2) - 2) * 4
     # position (x, height, z) and texture coordinates of the far corner
     np.testing.assert_allclose(verts[-1][[0, 1, 2, 6, 7]], [2, 8, 2, 1, 1])
     np.testing.assert_allclose(np.linalg.norm(verts[:, 3:6], axis=1), 1, rtol=1e-6)
@@ -65,6 +67,42 @@ def test_terrain_geometry_downsamples_large_maps(application, size, side):
     # the far edge of the map is kept
     assert verts[:, 0].max() == 2048
     assert verts[:, 2].max() == 2048
+
+
+def triangles(indices: np.ndarray, strip: bool) -> set[tuple[int, ...]]:
+    if not strip:
+        corners = indices.reshape(-1, 3).tolist()
+    else:
+        corners = [
+            indices[[k + 1, k, k + 2] if k % 2 else [k, k + 1, k + 2]].tolist()
+            for k in range(len(indices) - 2)
+        ]
+    return {
+        min(tuple(t[i:] + t[:i]) for i in range(3)) for t in corners if len(set(t)) == 3
+    }
+
+
+def test_grid_strip_has_the_grid_triangles():
+    strip = triangles(grid_strip(4, 5), True)
+    assert strip == triangles(grid_triangles(4, 5), False)
+
+
+def test_terrain_hit():
+    heights = np.zeros((11, 11), np.float32)
+    heights[:, 6:] = 4
+    assert terrain_hit(heights, (2, 10, 3), (0, -1, 0)) == pytest.approx((2, 0, 3))
+    assert terrain_hit(heights, (8, 10, 3), (0, -1, 0)) == pytest.approx((8, 4, 3))
+    assert terrain_hit(heights, (0, 2, 3), (1, 0, 0)) == pytest.approx((5.5, 2, 3))
+    assert terrain_hit(heights, (2, 10, 3), (0, 1, 0)) is None
+    assert terrain_hit(heights, (20, 10, 3), (1, -1, 0)) is None
+
+
+def test_terrain_point_takes_the_scaled_scene(application):
+    terrain = Terrain(np.full((5, 5), 3, np.float32), None, (0, 1, 0))
+    options = ViewerOptions(terrain, False, 2.0, 0)
+    point = options.terrainPoint(QVector3D(1, 20, 2), QVector3D(1, 10, 2))
+    assert (point.x(), point.y(), point.z()) == pytest.approx((1, 3, 2))
+    assert options.terrainPoint(QVector3D(1, 20, 2), QVector3D(1, 30, 2)) is None
 
 
 def test_light_shines_away_from_sun():

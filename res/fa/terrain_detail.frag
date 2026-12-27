@@ -1,5 +1,6 @@
 // the game's terrain shader: strata blended by the masks, lit, then water; decals are drawn over it
 VARYING vec2 mapPos;
+VARYING float height;
 
 void MAIN()
 {
@@ -19,16 +20,18 @@ void MAIN()
     vec4 upper = texture(stratum9, mapPos / scale9);
     albedo = mix(albedo, upper.rgb, upper.a);
 
-    vec4 normalDepth = texture(normals, uv);
-    vec3 normal = normalize(normalDepth.rgb * 2.0 - 1.0);
+    vec2 across = vec2(texture(normalX, uv).r, texture(normalZ, uv).r) * 2.0 - 1.0;
+    vec3 normal = normalize(vec3(across.x, sqrt(max(1.0 - dot(across, across), 0.0)), across.y));
     vec3 light = sunColor * max(dot(normal, sunDirection), 0.0) + sunAmbience;
     light = lightingMultiplier * light + shadowColor * (1.0 - light);
     vec3 color = albedo * light;
 
-    if (hasWater > 0.5 && normalDepth.a > 0.0) {
+    if (hasWater > 0.5 && height < waterLevels.x) {
+        float depth = clamp(
+            (waterLevels.x - height) / max(waterLevels.x - waterLevels.y, 1e-3), 0.0, 1.0
+        );
         // from the first texel's center to the last one's
         float width = float(textureSize(ramp, 0).x);
-        float depth = normalDepth.a;
         vec4 water = texture(ramp, vec2((depth * (width - 1.0) + 0.5) / width, 0.5));
         color = mix(color, water.rgb, water.a);
         color = mix(color, surfaceColor, clamp(depth, colorLerp.x, colorLerp.y));

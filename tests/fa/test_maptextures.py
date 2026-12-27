@@ -1,9 +1,14 @@
+import gc
 import math
 import struct
+import weakref
 import zipfile
+from collections.abc import Callable
 
 import numpy as np
 import pytest
+from PyQt6.QtCore import QCoreApplication
+from PyQt6.QtCore import QEvent
 from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QImage
 
@@ -18,6 +23,8 @@ from src.fa.maps_.scmap import Stratum
 from src.fa.maps_.scmap import Surface
 from src.fa.maps_.scmap import Water
 from src.fa.maps_.scmap import read_surface
+from src.fa.maps_.surfacebake import DECALS_PER_ROW
+from src.fa.maps_.surfacebake import DecalLayer
 from src.fa.maps_.surfacebake import Detail
 from src.fa.maps_.surfacebake import bake_decals
 from src.fa.maps_.surfacebake import bake_layers
@@ -26,6 +33,7 @@ from src.fa.maps_.surfacebake import bake_surface
 from src.fa.maps_.surfacebake import texture_shape
 from src.fa.maps_.terraindetail import DetailOptions
 from src.fa.maps_.terraindetail import GpuLayers
+from src.fa.maps_.terraindetail import TerrainSource
 from src.fa.maps_.terraindetail import gpu_base
 from src.fa.maps_.terraindetail import gpu_decals
 from src.fa.maps_.viewer3d import DETAIL_SETTING
@@ -381,19 +389,29 @@ def test_bake_layers_for_the_gpu(tmp_path):
     # the weights of missing strata are cleared
     assert layers.masks[0][0, 0].tolist() == [10, 0, 0, 0]
     assert layers.masks[1][0, 0].tolist() == [0, 0, 0, 0]
-    assert layers.normals[8, 8].tolist() == [128, 255, 128, 0]
-    assert layers.mesh.step == 1 and len(layers.mesh.vertices) == 81
+    assert layers.normals[:, 8, 8].tolist() == [128, 128]
+    assert layers.mesh.step == 1 and layers.mesh.vertices.shape == (81, 3)
     assert layers.ramp is not None and len(layers.ramp) == 2
     assert layers.map_size == (8.0, 8.0)
     # decals come later
     decals = bake_decals(FLAT, surface, folder.files, 16).decals
     assert (decals.atlas[..., 0] == 255).all() and (decals.atlas[..., 3] == 128).all()
-    assert decals.vertices.shape == (9, 11) and len(decals.indices) == 2 * 2 * 6
-    far = decals.vertices[-1]
-    assert far[:5].tolist() == [2, 0, 2, 1, 1]
+    assert decals.vertices.shape == (9, 5) and len(decals.indices) == 2 * 2 * 6
+    assert decals.vertices[-1].tolist() == [2, 0, 2, 0, 0]
     side = len(decals.atlas)
     inset = [0.5 / side, 0.5 / side, 1 - 1 / side, 1 - 1 / side]
-    assert far[5:].tolist() == pytest.approx([*inset, 300, 0])
+    assert decals.values.shape == (1, DECALS_PER_ROW * 3, 4)
+    assert decals.values[0, :3].ravel().tolist() == pytest.approx(
+        [0, 0, 2, 2, 1, 0, *inset, 300, 0],
+    )
+
+
+def decal_place(layer: DecalLayer, vertex: np.ndarray) -> tuple[float, float]:
+    x, _, z, index, _ = vertex
+    row, column = divmod(round(index), layer.values.shape[1] // 3)
+    x0, z0, width, depth, cos, sin = layer.values[row, column * 3:column * 3 + 2].ravel()[:6]
+    dx, dz = x - x0, z - z0
+    return (dx * cos - dz * sin) / width, (dx * sin + dz * cos) / depth
 
 
 def test_gpu_decals_turn_like_baked_ones(tmp_path):
@@ -401,21 +419,21 @@ def test_gpu_decals_turn_like_baked_ones(tmp_path):
     texture = folder.texture("decal.dds", solid(RED))
     decal = Decal(1, [texture], (2, 0, 1), (4, 0, 4), (0, math.pi / 2, 0))
     surface = unlit_surface([])._replace(decals=[decal])
-    vertices = bake_decals(FLAT, surface, folder.files, 16).decals.vertices
-    at = {(round(x), round(z)): (u, v) for x, _, z, u, v in vertices[:, :5]}
+    layer = bake_decals(FLAT, surface, folder.files, 16).decals
+    at = {(round(v[0]), round(v[2])): decal_place(layer, v) for v in layer.vertices}
     assert at[(4, 4)] == pytest.approx((0, 0), abs=1e-6)
     assert at[(4, 6)] == pytest.approx((1, 0), abs=1e-6)
     assert at[(3, 4)] == pytest.approx((0, 1), abs=1e-6)
 
 
-def test_bake_layers_water_depth(tmp_path):
+def test_gpu_layers_water_levels(application, tmp_path):
     folder = MapFolder(tmp_path)
-    heights = np.tile(np.linspace(0, 16, 9, dtype=np.float32), (9, 1))
-    surface = unlit_surface([])._replace(water=Water(8.0, 0.0, ""), shader="TTerrain")
-    layers = bake_layers(heights, surface, folder.files, 16, solid(BLUE))
-    depth = layers.normals[8, :, 3]
-    assert depth[0] > 200 and depth[7] > 0 and (depth[8:] == 0).all()
-    assert (layers.masks[1] == 0).all()
+    surface = unlit_surface([])._replace(water=Water(8.0, 2.0, ""), shader="TTerrain")
+    baked = bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))
+    assert (baked.masks[1] == 0).all()
+    layers = GpuLayers()
+    layers.set_base(gpu_base(baked))
+    assert (layers.waterLevels.x(), layers.waterLevels.y()) == (8.0, 2.0)
 
 
 def test_bake_adds_water_surface_color_and_sky(tmp_path):
@@ -577,8 +595,8 @@ def test_gpu_layers_keep_their_objects(application, tmp_path):
     folder = MapFolder(tmp_path)
     surface = unlit_surface([])._replace(decals=[red_decal(folder)])
     layers = GpuLayers()
-    objects = [*layers.strata, *layers.masks, layers.geometry, layers.normals, layers.ramp]
-    objects += [layers.decalAtlas, layers.decalGeometry]
+    objects = [*layers.strata, *layers.masks, layers.geometry, layers.normalX, layers.normalZ]
+    objects += [layers.ramp, layers.decalAtlas, layers.decalValues, layers.decalGeometry]
     changed = []
     layers.decalsChanged.connect(lambda: changed.append(True))
     layers.set_base(gpu_base(bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))))
@@ -586,8 +604,53 @@ def test_gpu_layers_keep_their_objects(application, tmp_path):
     layers.add_decals(gpu_decals(bake_decals(FLAT, surface, folder.files, 16)))
     assert changed and layers.hasDecals
     assert layers.decalAtlas.size().width() > 1
-    after = [*layers.strata, *layers.masks, layers.geometry, layers.normals, layers.ramp]
-    after += [layers.decalAtlas, layers.decalGeometry]
+    assert layers.decalValues.size().width() == DECALS_PER_ROW * 3
+    after = [*layers.strata, *layers.masks, layers.geometry, layers.normalX, layers.normalZ]
+    after += [layers.ramp, layers.decalAtlas, layers.decalValues, layers.decalGeometry]
     assert all(new is old for new, old in zip(after, objects))
     layers.set_base(None)
     assert not layers.hasDecals and layers.mapSize.x() == 1
+
+
+def map_source(folder: MapFolder, mocker) -> TerrainSource:
+    archive = folder.dir.parent / "env.nx2"
+    zipfile.ZipFile(archive, "w").close()
+    mocker.patch("src.fa.maps_.terraindetail.game_archives", return_value=[str(archive)])
+    strata = [(folder.texture("lower.dds", solid(GRAY)), 4.0)] + [("", 4.0)] * 9
+    scmap = folder.dir / "test.scmap"
+    scmap.write_bytes(scmap_bytes(60, strata, [red_decal(folder)], (solid(RED, 2),) * 2, False))
+    return TerrainSource(str(scmap), Terrain(FLAT, 1.0, (0, 1, 0)))
+
+
+def test_terrain_source_decodes_each_texture_once(tmp_path, mocker):
+    source = map_source(MapFolder(tmp_path), mocker)
+    decode = mocker.patch.object(surfacebake, "decode_dds", wraps=surfacebake.decode_dds)
+    source.bake(Detail.DECALS, 16, lambda: False)
+    assert decode.call_count == 2
+    source.bake(Detail.TEXTURES, 16, lambda: False)
+    assert decode.call_count == 2
+
+
+def shown_at(options: DetailOptions, detail: Detail) -> Callable[[], bool]:
+    return lambda: options.detail == detail and not options.baking
+
+
+def test_closed_view_frees_its_textures(application, qtbot, mocker, tmp_path):
+    def setting(key, default=None, type=str):
+        return Detail.DECALS if key == DETAIL_SETTING else default
+
+    mocker.patch.object(config.Settings, "get", side_effect=setting)
+    mocker.patch.object(config.Settings, "set")
+    release = mocker.patch("src.fa.maps_.viewer3d.release_freed_memory")
+    source = map_source(MapFolder(tmp_path), mocker)
+    viewer = MapViewer3D(Terrain(FLAT, 1.0, (0, 1, 0)), source.preview, None, None, None, source)
+    qtbot.waitUntil(shown_at(viewer.detail, Detail.DECALS))
+    alive = weakref.ref(source)
+    del source
+    viewer.close()
+    viewer.deleteLater()
+    del viewer
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    assert alive() is None
+    qtbot.waitUntil(lambda: release.called)
