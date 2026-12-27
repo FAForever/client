@@ -146,6 +146,15 @@ def test_grid_step_coarsens_with_height_scale(application):
     assert options.gridStep == 50
 
 
+def test_grid_steps_with_too_many_levels_are_disabled(application):
+    heights = np.zeros((257, 257), np.float32)
+    heights[0, 0] = 2000
+    options = ViewerOptions(Terrain(heights, None, (0, 1, 0)), True, 5, 5)
+    # 2000 / 5 is more than MAX_LATTICE_LEVELS levels
+    assert options.gridStep == 10
+    assert [step["enabled"] for step in options.gridSteps[1:3]] == [False, True]
+
+
 def test_unknown_saved_grid_step_falls_back_to_auto(application):
     assert map_options(2, 7).gridStep == 0
 

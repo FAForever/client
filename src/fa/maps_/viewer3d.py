@@ -241,12 +241,11 @@ class Lattice(NamedTuple):
     top: float
 
 
-def lattice_columns(terrain: Terrain, height_step: float, height_scale: float) -> float:
-    return (max(terrain.heights.shape) - 1) / (height_step * height_scale)
-
-
-def step_allowed(terrain: Terrain, height_step: float, height_scale: float) -> bool:
-    return lattice_columns(terrain, height_step, height_scale) <= MAX_LATTICE_COLUMNS + 1e-9
+def height_range(terrain: Terrain) -> tuple[float, float]:
+    low, high = float(terrain.heights.min()), float(terrain.heights.max())
+    if terrain.water_elevation is not None:
+        low, high = min(low, terrain.water_elevation), max(high, terrain.water_elevation)
+    return low, high
 
 
 def every_nth(values: list[float], count: int) -> list[float]:
@@ -262,9 +261,7 @@ def lattice(
     # levels are counted from `origin`, which always lies on one of them
     heights = terrain.heights
     width, length = heights.shape[1] - 1, heights.shape[0] - 1
-    low, high = float(heights.min()), float(heights.max())
-    if terrain.water_elevation is not None:
-        low, high = min(low, terrain.water_elevation), max(high, terrain.water_elevation)
+    low, high = height_range(terrain)
     if height_step is None:
         height_step = tick_step(max(width, length) / height_scale, LATTICE_COLUMNS)
     if high - low > height_step * MAX_LATTICE_LEVELS:
@@ -326,17 +323,25 @@ class ViewerOptions(QObject):
         self._show_wrecks = show_wrecks
         self._from_water = from_water and terrain.water_elevation is not None
         self._height_scale = height_scale
+        low, high = height_range(terrain)
+        self._height_span = high - low
         self._grid_step = grid_step if grid_step in GRID_STEPS else 0
         self._fit_grid_step()
         self._geometry = LinesGeometry()
         self._lattice = self._build_lattice()
 
+    def _step_allowed(self, step: float) -> bool:
+        columns = (max(self._terrain.heights.shape) - 1) / (step * self._height_scale)
+        return (
+            columns <= MAX_LATTICE_COLUMNS + 1e-9
+            and self._height_span <= step * MAX_LATTICE_LEVELS
+        )
+
     def _fit_grid_step(self) -> None:
-        if self._grid_step and not step_allowed(self._terrain, self._grid_step, self._height_scale):
+        if self._grid_step and not self._step_allowed(self._grid_step):
             allowed = (
                 step for step in GRID_STEPS
-                if step > self._grid_step
-                and step_allowed(self._terrain, step, self._height_scale)
+                if step > self._grid_step and self._step_allowed(step)
             )
             self._grid_step = next(allowed, 0)
 
@@ -417,9 +422,7 @@ class ViewerOptions(QObject):
 
     @gridStep.setter
     def gridStep(self, value: float) -> None:
-        if value != self._grid_step and (
-            value == 0 or step_allowed(self._terrain, value, self._height_scale)
-        ):
+        if value != self._grid_step and (value == 0 or self._step_allowed(value)):
             self._grid_step = value
             self._rebuild()
             self.gridStepChanged.emit()
@@ -432,7 +435,7 @@ class ViewerOptions(QObject):
                 {
                     "text": f"{step:g}",
                     "value": step,
-                    "enabled": step_allowed(self._terrain, step, self._height_scale),
+                    "enabled": self._step_allowed(step),
                 }
                 for step in GRID_STEPS
             ),
