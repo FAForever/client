@@ -6,13 +6,16 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from PyQt6.QtCore import QObject
+from PyQt6.QtCore import QPointF
 from PyQt6.QtCore import QSize
 from PyQt6.QtCore import Qt
 from PyQt6.QtCore import QUrl
 from PyQt6.QtCore import pyqtProperty
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtCore import pyqtSlot
+from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QImage
+from PyQt6.QtGui import QPainter
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtGui import QQuaternion
 from PyQt6.QtGui import QVector3D
@@ -53,6 +56,10 @@ GRID_STEPS = (5, 10, 20, 25, 50, 100, 200)
 MAX_LATTICE_COLUMNS = 24
 MAX_LATTICE_LEVELS = 256
 MAX_AXIS_LABELS = 12
+RESOURCE_ICON_SIZE = 20
+ARMY_ICON_SIZE = 24
+# the part of the spawn icon painted in its army's color
+ARMY_ICON_GRAY = QColor(115, 115, 115)
 
 
 class TerrainGeometry(QQuick3DGeometry):
@@ -212,20 +219,69 @@ class UnitIconProvider(QQuickImageProvider):
         return pixmap, pixmap.size()
 
 
-def wreck_markers(wrecks: list[Wreck], heights: np.ndarray) -> list[dict[str, float | str | bool]]:
+class MapIconProvider(QQuickImageProvider):
+    """Resource and spawn icons, "army/rrggbb" being a spawn in that color."""
+
+    def __init__(self) -> None:
+        super().__init__(QQuickImageProvider.ImageType.Pixmap)
+
+    def requestPixmap(self, id: str | None, requestedSize: QSize) -> tuple[QPixmap, QSize]:
+        kind, _, color = (id or "").partition("/")
+        pixmap = util.THEME.pixmap(f"vaults/map_icons/{kind}.png")
+        if color:
+            pixmap = QPixmap(pixmap)
+            mask = pixmap.createMaskFromColor(ARMY_ICON_GRAY, Qt.MaskMode.MaskOutColor)
+            painter = QPainter(pixmap)
+            painter.setPen(QColor(f"#{color}"))
+            painter.drawPixmap(0, 0, QPixmap(mask))
+            painter.end()
+        return pixmap, pixmap.size()
+
+
+def height_at(heights: np.ndarray, x: float, z: float) -> float:
     rows, cols = heights.shape
+    return float(heights[min(max(round(z), 0), rows - 1), min(max(round(x), 0), cols - 1)])
+
+
+def map_markers(
+        positions: dict[str, dict[str, QPointF]],
+        armies: dict[str, dict] | None,
+        heights: np.ndarray,
+) -> list[dict[str, float | str]]:
+    """Resource markers, then spawns, those of armies in the game only if armies are given."""
+    markers = []
+
+    def add(point: QPointF, icon: str, size: int, text: str, label: str = "") -> None:
+        x, z = point.x(), point.y()
+        markers.append({
+            "x": x, "y": height_at(heights, x, z), "z": z, "icon": f"image://mapicons/{icon}",
+            "size": size, "text": f"x {x:.0f}   z {z:.0f}   {text}", "label": label,
+        })
+
+    for kind, name in (("hydro", "hydrocarbon"), ("mass", "mass")):
+        for point in positions.get(kind, {}).values():
+            add(point, kind, RESOURCE_ICON_SIZE, name)
+    for army_name, point in positions.get("army", {}).items():
+        if armies is None:
+            add(point, "army", ARMY_ICON_SIZE, army_name)
+        elif (army := armies.get(army_name.upper())) is not None:
+            player = str(army.get("PlayerName", ""))
+            color = str(army.get("hexcolor", "#ffffff")).lstrip("#")
+            add(point, f"army/{color}", ARMY_ICON_SIZE, f"{army_name}: {player}", player)
+    return markers
+
+
+def wreck_markers(wrecks: list[Wreck], heights: np.ndarray) -> list[dict[str, float | str | bool]]:
     markers = []
     for wreck in wrecks:
-        height = heights[
-            min(max(round(wreck.z), 0), rows - 1), min(max(round(wreck.x), 0), cols - 1),
-        ]
+        height = height_at(heights, wreck.x, wreck.z)
         name = unit_names().get(wreck.blueprint, wreck.blueprint)
         text = f"x {wreck.x:.0f}   z {wreck.z:.0f}   wreck: {name}"
         if wreck.optional:
             text += "   (only with some lobby options)"
         icon = f"image://units/{wreck.blueprint}" if wreck.blueprint in units_pixmaps() else ""
         markers.append({
-            "x": wreck.x, "y": float(height), "z": wreck.z,
+            "x": wreck.x, "y": height, "z": wreck.z,
             "icon": icon, "text": text, "optional": wreck.optional,
         })
     return markers
@@ -479,6 +535,7 @@ class MapViewer3D(QQuickView):
             props: list[MapProp] | None = None,
             wrecks: list[Wreck] | None = None,
             source: TerrainSource | None = None,
+            markers: list[dict[str, float | str]] | None = None,
     ) -> None:
         super().__init__()
         if transient_parent is not None:
@@ -526,6 +583,7 @@ class MapViewer3D(QQuickView):
             "terrainGeometry": self._geometry,
             "options": self.options,
             "wrecks": wreck_markers(wrecks or [], terrain.heights),
+            "markers": markers or [],
             "terrainTexture": self._texture,
             "mapWidth": float(cols - 1),
             "mapHeight": float(rows - 1),
@@ -540,6 +598,8 @@ class MapViewer3D(QQuickView):
         self.setInitialProperties(initial_properties)
         self._icon_provider = UnitIconProvider()
         self.engine().addImageProvider("units", self._icon_provider)
+        self._map_icon_provider = MapIconProvider()
+        self.engine().addImageProvider("mapicons", self._map_icon_provider)
         self.engine().warnings.connect(self.log_warnings)
         self.setSource(QUrl.fromLocalFile(QML_FILE))
         self.log_warnings(self.errors())

@@ -7,18 +7,23 @@ import pytest
 from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QImage
 
+from src import config
 from src.fa.maps_.dds import decode_dds
 from src.fa.maps_.gamefiles import GameFiles
-from src.fa.maps_.preview import create_large_preview
+from src.fa.maps_.heightmap import Terrain
 from src.fa.maps_.scmap import Decal
 from src.fa.maps_.scmap import Stratum
 from src.fa.maps_.scmap import Surface
+from src.fa.maps_.scmap import Water
 from src.fa.maps_.scmap import read_surface
 from src.fa.maps_.surfacebake import Detail
+from src.fa.maps_.surfacebake import bake_layers
 from src.fa.maps_.surfacebake import bake_relief
 from src.fa.maps_.surfacebake import bake_surface
 from src.fa.maps_.surfacebake import texture_shape
 from src.fa.maps_.terraindetail import DetailOptions
+from src.fa.maps_.viewer3d import DETAIL_SETTING
+from src.fa.maps_.viewer3d import MapViewer3D
 
 RED = (255, 0, 0, 255)
 BLUE = (0, 0, 255, 255)
@@ -118,6 +123,7 @@ def scmap_bytes(
         strata: list[tuple[str, float]],
         decals: list[Decal],
         masks: tuple[np.ndarray, np.ndarray],
+        water: bool = True,
 ) -> bytes:
     # multiplier, sun direction, ambience, sun color, shadow color, specular, bloom and fog
     colors = (0.1, 0.2, 0.3, 1.1, 1.2, 1.3, 0.4, 0.5, 0.6)
@@ -126,7 +132,7 @@ def scmap_bytes(
     data += struct.pack("<iiif", version, 2, 2, 1 / 128) + bytes(9 * 2) + b"\x00"
     data += cstr("TTerrainXP") + cstr("/background.dds") + cstr("/sky.dds")
     data += struct.pack("<i", 1) + cstr("name") + cstr("/cube.dds")
-    data += lighting + b"\x01" + struct.pack("<23f", *range(23))
+    data += lighting + bytes([water]) + struct.pack("<23f", 17.5, 15, 2.5, *range(20))
     data += cstr("/water.dds") + cstr("/ramp.dds")
     data += struct.pack("<4f", 1, 2, 3, 4)
     data += b"".join(struct.pack("<2f", 0, 0) + cstr(f"/wave{i}.dds") for i in range(4))
@@ -158,11 +164,11 @@ DECALS = [
 ]
 
 
-@pytest.mark.parametrize("version", [56, 60])
-def test_read_surface(tmp_path, version):
+@pytest.mark.parametrize(("version", "water"), [(56, True), (60, True), (60, False)])
+def test_read_surface(tmp_path, version, water):
     masks = solid((1, 2, 3, 4), 2), solid((5, 6, 7, 8), 2)
     path = tmp_path / "map.scmap"
-    path.write_bytes(scmap_bytes(version, STRATA, DECALS, masks))
+    path.write_bytes(scmap_bytes(version, STRATA, DECALS, masks, water))
     surface = read_surface(str(path))
     assert surface.shader == "TTerrainXP"
     assert surface.lighting_multiplier == 1.5
@@ -175,6 +181,7 @@ def test_read_surface(tmp_path, version):
     assert surface.decals[0].rotation == pytest.approx(DECALS[0].rotation)
     np.testing.assert_array_equal(surface.masks[0], masks[0])
     np.testing.assert_array_equal(surface.masks[1], masks[1])
+    assert surface.water == (Water(17.5, 2.5, "/ramp.dds") if water else None)
 
 
 def test_read_surface_truncated(tmp_path):
@@ -248,19 +255,24 @@ FLAT = np.zeros((9, 9), np.float32)
 GRAY = (100, 100, 100, 255)
 
 
-@pytest.mark.parametrize(("shader", "half_mask"), [("TTerrainXP", 100), ("TTerrain", 177)])
-def test_bake_blends_strata_by_masks(tmp_path, shader, half_mask):
+@pytest.mark.parametrize(("shader", "second_mask"), [("TTerrainXP", True), ("TTerrain", False)])
+def test_bake_blends_strata_by_masks(tmp_path, shader, second_mask):
     folder = MapFolder(tmp_path)
     lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
     red = Stratum(folder.texture("red.dds", solid(RED)), 4.0)
-    mask = np.zeros((2, 2, 4), np.uint8)
-    mask[:, 0, 0] = 255
-    mask[:, 1, 0] = 128
-    surface = unlit_surface([lower, red], (mask, mask), shader=shader)
+    blue = Stratum(folder.texture("blue.dds", solid(BLUE)), 4.0)
+    low = np.zeros((2, 2, 4), np.uint8)
+    low[:, 0, 0] = 255
+    low[:, 1, 0] = 128
+    high = np.zeros((2, 2, 4), np.uint8)
+    high[1, 1, 0] = 255
+    surface = unlit_surface([lower, red, *[Stratum("", 4.0)] * 3, blue], (low, high), shader=shader)
     out = bake_surface(FLAT, surface, folder.files, 16, False, solid(BLUE))
     assert out[0, 0].tolist() == list(RED)
-    # XP maps count masks from their middle
-    assert int(out[0, 15, 0]) == pytest.approx(half_mask, abs=2)
+    # masks count from their middle, with either shader
+    assert int(out[0, 15, 0]) == pytest.approx(100, abs=2)
+    # the older one blends only the first four strata
+    assert (out[15, 15, 2] == 255) == second_mask
 
 
 def test_bake_uses_fallback_for_missing_lower_stratum(tmp_path):
@@ -281,8 +293,8 @@ def test_bake_upper_stratum_blends_by_alpha(tmp_path):
 @pytest.mark.parametrize(
     ("scale", "position", "rotation", "inside"), [
         ((2.0, 0.0, 2.0), (2.0, 0.0, 2.0), 0.0, (slice(4, 8), slice(4, 8))),
-        # turned a quarter about its corner: its x runs towards -z
-        ((2.0, 0.0, 1.0), (4.0, 0.0, 4.0), math.pi / 2, (slice(4, 8), slice(8, 10))),
+        # turned a quarter about its corner: its x runs towards +z, its z towards -x
+        ((2.0, 0.0, 1.0), (4.0, 0.0, 4.0), math.pi / 2, (slice(8, 12), slice(6, 8))),
     ],
 )
 def test_bake_albedo_decal(tmp_path, scale, position, rotation, inside):
@@ -314,6 +326,58 @@ def test_bake_normals_decal(tmp_path, rotation, brighter):
     assert (inside > outside) == brighter
 
 
+def test_bake_covers_terrain_under_water(tmp_path):
+    folder = MapFolder(tmp_path)
+    lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
+    # clear at the surface, opaque blue at the abyss
+    ramp = np.array([[(0, 0, 255, 0), (0, 0, 255, 255)]], np.uint8)
+    water = Water(10.0, 0.0, folder.texture("ramp.dds", ramp))
+    heights = np.tile(np.linspace(0, 16, 9, dtype=np.float32), (9, 1))
+    surface = unlit_surface([lower])._replace(water=water)
+    out = bake_surface(heights, surface, folder.files, 16, False, solid(BLUE))
+    # nearly at the abyss
+    assert out[8, 0, 2] > 240 and out[8, 0, 0] < 10
+    assert out[8, 15].tolist() == list(GRAY)
+    assert 100 > out[8, 5, 0] > 0
+
+
+def test_bake_layers_for_the_gpu(tmp_path):
+    folder = MapFolder(tmp_path)
+    red = Stratum(folder.texture("red.dds", solid(RED, 8)), 4.0)
+    masks = solid((10, 20, 30, 40), 2), solid((50, 60, 70, 80), 2)
+    water = Water(-1.0, -10.0, "/missing/ramp.dds")
+    surface = unlit_surface([Stratum("/env/missing.dds", 4.0), red], masks)._replace(water=water)
+    decal = Decal(
+        1, [folder.texture("decal.dds", solid((255, 0, 0, 128)))], (2, 0, 2), (0, 0, 0),
+        (0, 0, 0),
+    )
+    surface = surface._replace(decals=[decal])
+    layers = bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))
+    # the fallback stretches over the map
+    assert layers.strata[0] is not None and (layers.strata[0] == BLUE).all()
+    assert layers.scales[:2] == [8.0, 4.0]
+    assert (layers.strata[1] == RED).all() and layers.strata[1].shape == (8, 8, 4)
+    assert layers.strata[2] is None
+    # the weights of missing strata are cleared
+    assert layers.masks[0][0, 0].tolist() == [10, 0, 0, 0]
+    assert layers.masks[1][0, 0].tolist() == [0, 0, 0, 0]
+    assert layers.normals[8, 8].tolist() == [128, 255, 128, 0]
+    assert layers.decals[0, 0].tolist() == [128, 0, 0, 128]
+    assert layers.decals[8, 8].tolist() == [0, 0, 0, 0]
+    assert layers.ramp is not None and len(layers.ramp) == 2
+    assert layers.map_size == (8.0, 8.0)
+
+
+def test_bake_layers_water_depth(tmp_path):
+    folder = MapFolder(tmp_path)
+    heights = np.tile(np.linspace(0, 16, 9, dtype=np.float32), (9, 1))
+    surface = unlit_surface([])._replace(water=Water(8.0, 0.0, ""), shader="TTerrain")
+    layers = bake_layers(heights, surface, folder.files, 16, solid(BLUE))
+    depth = layers.normals[8, :, 3]
+    assert depth[0] > 200 and depth[7] > 0 and (depth[8:] == 0).all()
+    assert (layers.masks[1] == 0).all()
+
+
 def test_bake_can_be_cancelled(tmp_path):
     folder = MapFolder(tmp_path)
     surface = unlit_surface([])
@@ -333,9 +397,6 @@ class FakeSource:
         if self.error is not None:
             raise self.error
         return solid((int(detail), 0, 0, 255), 8)
-
-    def image(self, array):
-        return QImage(array.tobytes(), 8, 8, QImage.Format.Format_RGBA8888).copy()
 
 
 @pytest.fixture
@@ -361,11 +422,26 @@ def test_detail_options_bake_and_show(application, qtbot, shown):
     assert len(source.baked) == 2
 
 
+def test_detail_options_show_gpu_layers(application, qtbot, shown, tmp_path):
+    source = FakeSource()
+    layers = bake_layers(FLAT, unlit_surface([]), MapFolder(tmp_path).files, 16, solid(BLUE))
+    source.bake = lambda detail, size, cancelled: layers
+    options = DetailOptions(source, shown.append, Detail.GPU, 2048)
+    qtbot.waitUntil(lambda: not options.baking)
+    assert options.gpuShown and options.gameLighting
+    assert len(options.gpuLayers.strata) == 10
+    assert options.gpuLayers.mapSize.x() == 8
+    assert not shown
+    options.detail = Detail.PREVIEW
+    assert not options.gpuShown
+    assert options.gpuLayers.mapSize.x() == 1
+
+
 def test_detail_options_without_game_files(application, shown):
     options = DetailOptions(FakeSource(textures=False), shown.append, Detail.DECALS, 123)
     assert options.detail == Detail.RELIEF
     assert options.textureSize == 2048
-    assert [entry["enabled"] for entry in options.details] == [True, True, False, False]
+    assert [entry["enabled"] for entry in options.details] == [True, True, False, False, False]
     options.detail = Detail.TEXTURES
     assert options.detail == Detail.RELIEF
     options.cancel()
@@ -382,11 +458,22 @@ def test_detail_options_failed_bake_reverts(application, qtbot, shown, caplog):
     assert "broken" in caplog.text
 
 
-def test_markers_only_preview_is_transparent(application, tmp_path):
-    preview = rgba_dds(solid(RED, 4))
-    header = bytearray(30)
-    struct.pack_into("<ff", header, 16, 256.0, 256.0)
-    (tmp_path / "map.scmap").write_bytes(bytes(header) + struct.pack("<i", len(preview)) + preview)
-    image = create_large_preview(str(tmp_path), scale=2, markers_only=True).toImage()
-    assert (image.width(), image.height()) == (8, 8)
-    assert image.pixelColor(3, 3).alpha() == 0
+def test_viewer_renders_gpu_detail(application, qtbot, qtlog, mocker, tmp_path):
+    def setting(key, default=None, type=str):
+        return Detail.GPU if key == DETAIL_SETTING else default
+
+    mocker.patch.object(config.Settings, "get", side_effect=setting)
+    mocker.patch.object(config.Settings, "set")
+    folder = MapFolder(tmp_path)
+    lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
+    surface = unlit_surface([lower])._replace(water=Water(1.0, 0.0, ""))
+    layers = bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))
+    source = FakeSource()
+    source.bake = lambda detail, size, cancelled: layers
+    viewer = MapViewer3D(Terrain(FLAT, 1.0, (0, 1, 0)), source.preview, None, None, None, source)
+    qtbot.waitUntil(lambda: viewer.detail.gpuShown)
+    viewer.show()
+    assert not viewer.grabWindow().isNull()
+    assert not [record.message for record in qtlog.records]
+    viewer.close()
+    viewer.deleteLater()

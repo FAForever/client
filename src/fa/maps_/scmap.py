@@ -31,6 +31,13 @@ class Stratum(NamedTuple):
     scale: float
 
 
+class Water(NamedTuple):
+    elevation: float
+    abyss_elevation: float
+    # by depth from the surface (0) to the abyss (1), its alpha how much it covers the terrain
+    ramp: str
+
+
 class Surface(NamedTuple):
     shader: str
     lighting_multiplier: float
@@ -44,6 +51,7 @@ class Surface(NamedTuple):
     decals: list[Decal]
     # RGBA blend weights of strata 1-4 and 5-8
     masks: tuple[np.ndarray, np.ndarray]
+    water: Water | None = None
 
 
 class _Reader:
@@ -104,9 +112,11 @@ def _read_surface(reader: _Reader) -> Surface:
         reader.string()
     lighting = reader.unpack(f"{LIGHTING_FLOATS}f")
 
-    reader.skip(1 + WATER_FLOATS * 4)
+    has_water, = reader.unpack("B")
+    elevation, _, abyss_elevation, *_ = reader.unpack(f"{WATER_FLOATS}f")
     reader.string()
-    reader.string()
+    ramp = reader.string()
+    water = Water(elevation, abyss_elevation, ramp) if has_water else None
     reader.skip(WAVE_TEXTURES * 4)
     for _ in range(WAVE_TEXTURES):
         reader.skip(8)
@@ -151,4 +161,5 @@ def _read_surface(reader: _Reader) -> Surface:
         strata,
         decals,
         masks,
+        water,
     )

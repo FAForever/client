@@ -8,7 +8,7 @@ from src import util
 
 logger = logging.getLogger(__name__)
 
-FAF_ARCHIVES = (".nx2", ".nx5")
+FAF_ARCHIVES = (".nx2",)
 FA_ARCHIVES = (".scd",)
 
 

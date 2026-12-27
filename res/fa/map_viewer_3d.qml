@@ -12,8 +12,12 @@ View3D {
     property QtObject props: null
     property QtObject detail: null
     readonly property bool gameLighting: detail !== null && detail.gameLighting
+    readonly property bool gpuDetail: detail !== null && detail.gpuShown
     required property var wrecks
-    property string hoveredWreck: ""
+    // resource and spawn markers
+    property var markers: []
+    // of the hovered wreck or marker
+    property string hoveredText: ""
     required property TextureData terrainTexture
     required property real mapWidth
     required property real mapHeight
@@ -56,6 +60,27 @@ View3D {
         rotation: view.lightRotation
     }
 
+    PrincipledMaterial {
+        id: plainMaterial
+        baseColorMap: terrainMap
+        lighting: view.gameLighting ? PrincipledMaterial.NoLighting
+                                    : PrincipledMaterial.FragmentLighting
+        // the preview already has the game's lighting baked in, keep part of it unlit
+        emissiveMap: terrainMap
+        emissiveFactor: view.gameLighting ? Qt.vector3d(0, 0, 0) : Qt.vector3d(0.4, 0.4, 0.4)
+        roughness: 1
+        metalness: 0
+        cullMode: Material.NoCulling
+    }
+
+    Instantiator {
+        id: detailMaterial
+        active: view.detail !== null
+        delegate: TerrainDetailMaterial {
+            layers: view.detail.gpuLayers
+        }
+    }
+
     Texture {
         id: terrainMap
         textureData: view.terrainTexture
@@ -70,21 +95,12 @@ View3D {
             id: terrain
             geometry: view.terrainGeometry
             pickable: true
-            materials: PrincipledMaterial {
-                baseColorMap: terrainMap
-                lighting: view.gameLighting ? PrincipledMaterial.NoLighting
-                                            : PrincipledMaterial.FragmentLighting
-                // the preview already has the game's lighting baked in, keep part of it unlit
-                emissiveMap: terrainMap
-                emissiveFactor: view.gameLighting ? Qt.vector3d(0, 0, 0) : Qt.vector3d(0.4, 0.4, 0.4)
-                roughness: 1
-                metalness: 0
-                cullMode: Material.NoCulling
-            }
+            materials: view.gpuDetail ? detailMaterial.object : plainMaterial
         }
 
         Model {
-            visible: view.hasWater
+            // the game's own water color is baked into such textures
+            visible: view.hasWater && !view.gameLighting
             source: "#Rectangle"
             position: Qt.vector3d(view.mapWidth / 2, view.waterElevation, view.mapHeight / 2)
             eulerRotation.x: -90
@@ -185,6 +201,45 @@ View3D {
     }
 
     Repeater {
+        model: view.markers
+
+        Image {
+            required property var modelData
+            readonly property vector3d screenPosition: {
+                camera.scenePosition; camera.sceneRotation; view.width; view.height
+                view.framesRendered
+                return view.mapFrom3DScene(Qt.vector3d(
+                    modelData.x, modelData.y * view.heightScale, modelData.z))
+            }
+            visible: screenPosition.z > 0
+            x: screenPosition.x - width / 2
+            y: screenPosition.y - height / 2
+            width: modelData.size
+            height: modelData.size
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            source: modelData.icon
+
+            Text {
+                anchors { horizontalCenter: parent.horizontalCenter; top: parent.bottom }
+                visible: text !== ""
+                text: parent.modelData.label
+                color: "white"
+                style: Text.Outline
+                styleColor: "black"
+                font.pixelSize: 12
+            }
+
+            HoverHandler {
+                onHoveredChanged: {
+                    view.hoveredText = hovered ? parent.modelData.text : ""
+                    view.updateReadout()
+                }
+            }
+        }
+    }
+
+    Repeater {
         model: view.options.showWrecks ? view.wrecks : []
 
         Image {
@@ -205,7 +260,7 @@ View3D {
 
             HoverHandler {
                 onHoveredChanged: {
-                    view.hoveredWreck = hovered ? parent.modelData.text : ""
+                    view.hoveredText = hovered ? parent.modelData.text : ""
                     view.updateReadout()
                 }
             }
@@ -219,8 +274,8 @@ View3D {
     }
 
     function updateReadout() {
-        if (view.hoveredWreck !== "") {
-            readout.text = view.hoveredWreck
+        if (view.hoveredText !== "") {
+            readout.text = view.hoveredText
             return
         }
         const result = hover.hovered
@@ -479,6 +534,7 @@ View3D {
                             ? "\n\nDetail: Relief adds the fine relief the preview image misses.\n"
                                 + "Textures paint the map's terrain layers lit like in the game,\n"
                                 + "optionally with its decals; they need Forged Alliance's game files.\n"
+                                + "Full detail blends them on the GPU at the game's resolution.\n"
                                 + "Larger textures take longer to make and more video memory."
                             : "")
                 }

@@ -1,5 +1,7 @@
 import numpy as np
 import pytest
+from PyQt6.QtCore import QPointF
+from PyQt6.QtCore import QSize
 from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QImage
 from PyQt6.QtGui import QVector3D
@@ -22,6 +24,7 @@ from src.fa.maps_.viewer3d import TerrainGeometry
 from src.fa.maps_.viewer3d import ViewerOptions
 from src.fa.maps_.viewer3d import lattice
 from src.fa.maps_.viewer3d import light_rotation
+from src.fa.maps_.viewer3d import map_markers
 from src.fa.maps_.viewer3d import prop_kind
 from src.fa.maps_.viewer3d import prop_name
 from src.fa.maps_.viewer3d import tick_step
@@ -237,12 +240,13 @@ def make_viewer(
     props: list[MapProp] | None = None,
     wrecks: list[Wreck] | None = None,
     detail: bool = False,
+    markers: list[dict] | None = None,
 ) -> MapViewer3D:
     texture = QImage(16, 16, QImage.Format.Format_RGBA8888)
     texture.fill(QColor("green"))
     terrain = Terrain(np.zeros((17, 17), np.float32), 5.0, (0.6, 0.8, 0.0))
     source = PreviewOnlySource(texture) if detail else None
-    return MapViewer3D(terrain, texture, None, props, wrecks, source)
+    return MapViewer3D(terrain, texture, None, props, wrecks, source, markers)
 
 
 def test_wreck_markers(application):
@@ -254,6 +258,32 @@ def test_wreck_markers(application):
     assert not pillar["optional"]
     assert unknown["icon"] == ""
     assert unknown["text"] == "x 2   z 2   wreck: xxx0000   (only with some lobby options)"
+
+
+POSITIONS = {
+    "army": {"ARMY_1": QPointF(4, 5), "ARMY_2": QPointF(12, 12)},
+    "mass": {1: QPointF(2, 3)},
+    "hydro": {1: QPointF(6, 7)},
+}
+
+
+def test_map_markers_without_armies():
+    heights = np.arange(17 * 17, dtype=np.float32).reshape(17, 17)
+    hydro, mass, army, _ = map_markers(POSITIONS, None, heights)
+    assert (mass["x"], mass["y"], mass["z"]) == (2, 3 * 17 + 2, 3)
+    assert mass["icon"] == "image://mapicons/mass"
+    assert mass["text"] == "x 2   z 3   mass"
+    assert hydro["icon"] == "image://mapicons/hydro"
+    assert army["icon"] == "image://mapicons/army"
+    assert army["label"] == ""
+
+
+def test_map_markers_of_game_armies():
+    armies = {"ARMY_2": {"PlayerName": "Bob", "hexcolor": "#2060ff"}}
+    *_, army = map_markers(POSITIONS, armies, np.zeros((17, 17), np.float32))
+    assert army["icon"] == "image://mapicons/army/2060ff"
+    assert army["label"] == "Bob"
+    assert army["text"] == "x 12   z 12   ARMY_2: Bob"
 
 
 def test_map_viewer_loads_wreck_icons(application, settings, caplog):
@@ -310,6 +340,19 @@ def test_map_viewer_without_props(application, settings, qtlog):
         assert viewer.rootObject().property("props") is None
         viewer.deleteLater()
     assert not [record.message for record in qtlog.records]
+
+
+def test_map_viewer_loads_marker_icons(application, settings, qtlog):
+    armies = {"ARMY_1": {"PlayerName": "Alice", "hexcolor": "#e01010"}}
+    markers = map_markers(POSITIONS, armies, np.zeros((17, 17), np.float32))
+    viewer = make_viewer(markers=markers)
+    assert viewer.loaded()
+    assert len(viewer.rootObject().property("markers")) == 3
+    for kind in ("mass", "hydro", "army/e01010"):
+        pixmap, _ = viewer._map_icon_provider.requestPixmap(kind, QSize())
+        assert not pixmap.isNull()
+    assert not [record.message for record in qtlog.records]
+    viewer.deleteLater()
 
 
 def test_map_viewer_loads(application, settings, caplog):
