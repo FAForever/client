@@ -8,9 +8,11 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QImage
 
 from src import config
+from src.fa.maps_ import surfacebake
 from src.fa.maps_.dds import decode_dds
 from src.fa.maps_.gamefiles import GameFiles
 from src.fa.maps_.heightmap import Terrain
+from src.fa.maps_.native import zigmaps
 from src.fa.maps_.scmap import Decal
 from src.fa.maps_.scmap import Stratum
 from src.fa.maps_.scmap import Surface
@@ -32,6 +34,15 @@ from src.fa.maps_.viewer3d import MapViewer3D
 RED = (255, 0, 0, 255)
 BLUE = (0, 0, 255, 255)
 ARGB_MASKS = (0xFF0000, 0xFF00, 0xFF, 0xFF000000)
+
+
+@pytest.fixture(autouse=True, params=["numpy", "zig"])
+def native(request, monkeypatch):
+    if request.param == "zig" and zigmaps is None:
+        pytest.skip("Zig map module not built")
+    module = zigmaps if request.param == "zig" else None
+    monkeypatch.setattr(surfacebake, "zigmaps", module)
+    monkeypatch.setattr("src.fa.maps_.dds.zigmaps", module)
 
 
 def dds(

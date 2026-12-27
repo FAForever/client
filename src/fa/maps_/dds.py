@@ -2,6 +2,8 @@ import struct
 
 lazy import numpy as np
 
+from src.fa.maps_.native import zigmaps
+
 HEADER_SIZE = 128
 FOURCC_FLAG = 0x4
 ALPHA_FLAG = 0x1
@@ -27,11 +29,20 @@ def decode_dds(
         raise ValueError(f"Unsupported DDS size {width}x{height}")
     if flags & FOURCC_FLAG:
         decoders = {
-            b"DXT1": (_decode_bc1, 8), b"DXT3": (_decode_bc2, 16), b"DXT5": (_decode_bc3, 16),
+            b"DXT1": (_decode_bc1, 8, 1),
+            b"DXT3": (_decode_bc2, 16, 2),
+            b"DXT5": (_decode_bc3, 16, 3),
         }
         if fourcc not in decoders:
             raise ValueError(f"Unsupported DDS format {fourcc!r}")
-        decoder, block_size = decoders[fourcc]
+        numpy_decoder, block_size, kind = decoders[fourcc]
+
+        def decoder(body: memoryview, w: int, h: int) -> np.ndarray:
+            if zigmaps is None:
+                return numpy_decoder(body, w, h)
+            out = np.empty((h, w, 4), np.uint8)
+            zigmaps.decode_bc(body, 0, w, h, kind, out)
+            return out
 
         def level_size(w: int, h: int) -> int:
             return ((w + 3) // 4) * ((h + 3) // 4) * block_size

@@ -3,6 +3,7 @@ import math
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
+from collections.abc import Sequence
 from enum import IntEnum
 from typing import NamedTuple
 
@@ -10,11 +11,13 @@ lazy import numpy as np
 
 from src.fa.maps_.dds import decode_dds
 from src.fa.maps_.gamefiles import GameFiles
+from src.fa.maps_.native import zigmaps
 from src.fa.maps_.scmap import ALBEDO_DECAL
 from src.fa.maps_.scmap import NORMALS_DECAL
 from src.fa.maps_.scmap import Decal
 from src.fa.maps_.scmap import Surface
 from src.fa.maps_.scmap import Water
+from src.fa.maps_.terrainmesh import DECAL_VERTEX_FLOATS
 from src.fa.maps_.terrainmesh import FINE_GRID_SIZE
 from src.fa.maps_.terrainmesh import TerrainMesh
 from src.fa.maps_.terrainmesh import grid_step
@@ -111,6 +114,13 @@ def bake_relief(
     rows, cols = texture_shape(heights, size)
     slopes = _slopes(heights)
     coarse = _box_downsample(slopes[:-1, :-1], *preview.shape[:2])
+    if zigmaps is not None:
+        out = np.empty((rows, cols, 4), np.uint8)
+        zigmaps.relief(
+            out, cols, slopes, slopes.shape[1], coarse.astype(np.float32), coarse.shape[1],
+            np.ascontiguousarray(preview, np.uint8), preview.shape[1], *sun,
+        )
+        return out
     out_cols = _axis(cols, heights.shape[1], False)
     preview_cols = _axis(cols, preview.shape[1], True)
     all_rows = _axis(rows, heights.shape[0], False)
@@ -196,48 +206,19 @@ def bake_surface(
     pixels_per_unit = cols / (heights.shape[1] - 1)
     textures = _Textures(files)
     tiles = []
-    for i, stratum in enumerate(surface.strata):
+    for stratum in surface.strata:
         repeat = max(1, round(stratum.scale * pixels_per_unit))
         texture = textures.get(stratum.albedo, repeat, repeat)
-        # only the upper stratum blends by its alpha
-        channels = 4 if i == len(surface.strata) - 1 else 3
-        tiles.append(None if texture is None else _tile(texture[..., :channels], repeat))
+        tiles.append(None if texture is None else _tile(texture, repeat))
 
     # the older shader blends only the first four strata
     masks_used = surface.masks if _is_xp(surface) else surface.masks[:1]
-    mask_rows = [_axis(rows, mask.shape[0], True) for mask in masks_used]
-    mask_cols = [_axis(cols, mask.shape[1], True) for mask in masks_used]
-    fallback_rows = _axis(rows, fallback.shape[0], True)
-    fallback_cols = _axis(cols, fallback.shape[1], True)
-    xs = np.arange(cols)
-    albedo = np.empty((rows, cols, 3), np.uint8)
-    for start in range(0, rows, CHUNK_ROWS):
-        if cancelled():
-            return None
-        chunk = slice(start, start + CHUNK_ROWS)
-        ys = np.arange(rows)[chunk]
-
-        def sample(tile: np.ndarray) -> np.ndarray:
-            return tile[ys % len(tile)][:, xs % tile.shape[1]]
-
-        if tiles[0] is not None:
-            color = sample(tiles[0])
-        else:
-            color = _resample(fallback[..., :3], fallback_rows.part(chunk), fallback_cols)
-        masks = np.concatenate(
-            [
-                _resample(mask, mask_rows[i].part(chunk), mask_cols[i]) / 255
-                for i, mask in enumerate(masks_used)
-            ], axis=2,
-        )
-        np.clip(masks * 2 - 1, 0, 1, out=masks)
-        for layer, tile in enumerate(tiles[1:1 + masks.shape[2]]):
-            if tile is not None:
-                _blend(color, sample(tile), masks[..., layer:layer + 1])
-        if tiles[-1] is not None:
-            upper = sample(tiles[-1])
-            _blend(color, upper[..., :3], upper[..., 3:] / 255)
-        albedo[chunk] = _to_bytes(color)
+    if zigmaps is not None:
+        albedo = _zig_strata(rows, cols, tiles, masks_used, fallback)
+    else:
+        albedo = _blend_strata(rows, cols, tiles, masks_used, fallback, cancelled)
+    if albedo is None or cancelled():
+        return None
 
     kinds = (ALBEDO_DECAL, NORMALS_DECAL) if decals else ()
     details = _bake_details(heights, surface, textures, rows, cols, kinds, cancelled)
@@ -245,6 +226,19 @@ def bake_surface(
         return None
     overlay, slopes, water_colors = details
     out = np.empty((rows, cols, 4), np.uint8)
+    if zigmaps is not None:
+        lighting = np.array(
+            (
+                surface.lighting_multiplier, *surface.sun_direction, *surface.sun_color,
+                *surface.sun_ambience, *surface.shadow_color,
+            ), np.float32,
+        )
+        zigmaps.light_surface(
+            out, cols, albedo, np.empty(0, np.uint8) if overlay is None else overlay, slopes,
+            np.ascontiguousarray(heights, np.float32), heights.shape[1], lighting,
+            *_zig_water(surface.water, *(water_colors or ())),
+        )
+        return out
     out[..., 3] = 255
     multiplier = surface.lighting_multiplier
     sun_color = np.array(surface.sun_color, np.float32)
@@ -270,6 +264,82 @@ def bake_surface(
                 color[under] = water_color
         out[chunk, :, :3] = _to_bytes(color)
     return out
+
+
+def _zig_strata(
+    rows: int,
+    cols: int,
+    tiles: list[np.ndarray | None],
+    masks: tuple[np.ndarray, ...],
+    fallback: np.ndarray,
+) -> np.ndarray:
+    albedo = np.empty((rows, cols, 3), np.uint8)
+    empty = np.empty(0, np.float32)
+    tiles = tuple(np.ascontiguousarray(empty if tile is None else tile) for tile in tiles)
+    masks = [np.ascontiguousarray(mask) for mask in masks] + [np.empty((0, 0, 4), np.uint8)]
+    zigmaps.blend_strata(
+        albedo, cols, tiles, masks[0], masks[0].shape[1], masks[1], masks[1].shape[1],
+        np.ascontiguousarray(fallback, np.uint8), fallback.shape[1],
+    )
+    return albedo
+
+
+def _zig_water(
+    water: Water | None,
+    ramp: np.ndarray | Sequence = (),
+    sky: Sequence[float] = (0, 0, 0),
+) -> tuple[np.ndarray, np.ndarray]:
+    if water is None:
+        return np.empty(0, np.float32), np.empty(0, np.float32)
+    values = (
+        water.elevation, water.abyss_elevation, *water.surface_color, *water.color_lerp, *sky,
+        sky_amount(water),
+    )
+    return np.array(values, np.float32), np.ascontiguousarray(ramp, np.float32)
+
+
+def _blend_strata(
+    rows: int,
+    cols: int,
+    tiles: list[np.ndarray | None],
+    masks_used: tuple[np.ndarray, ...],
+    fallback: np.ndarray,
+    cancelled: Callable[[], bool],
+) -> np.ndarray | None:
+    mask_rows = [_axis(rows, mask.shape[0], True) for mask in masks_used]
+    mask_cols = [_axis(cols, mask.shape[1], True) for mask in masks_used]
+    fallback_rows = _axis(rows, fallback.shape[0], True)
+    fallback_cols = _axis(cols, fallback.shape[1], True)
+    xs = np.arange(cols)
+    albedo = np.empty((rows, cols, 3), np.uint8)
+    for start in range(0, rows, CHUNK_ROWS):
+        if cancelled():
+            return None
+        chunk = slice(start, start + CHUNK_ROWS)
+        ys = np.arange(rows)[chunk]
+
+        def sample(tile: np.ndarray) -> np.ndarray:
+            return tile[ys % len(tile)][:, xs % tile.shape[1]]
+
+        if tiles[0] is not None:
+            color = sample(tiles[0])[..., :3]
+        else:
+            color = _resample(fallback[..., :3], fallback_rows.part(chunk), fallback_cols)
+        masks = np.concatenate(
+            [
+                _resample(mask, mask_rows[i].part(chunk), mask_cols[i]) / 255
+                for i, mask in enumerate(masks_used)
+            ], axis=2,
+        )
+        np.clip(masks * 2 - 1, 0, 1, out=masks)
+        for layer, tile in enumerate(tiles[1:1 + masks.shape[2]]):
+            if tile is not None:
+                _blend(color, sample(tile)[..., :3], masks[..., layer:layer + 1])
+        if tiles[-1] is not None:
+            upper = sample(tiles[-1])
+            _blend(color, upper[..., :3], upper[..., 3:] / 255)
+        albedo[chunk] = _to_bytes(color)
+    return albedo
 
 
 class DecalLayer(NamedTuple):
@@ -365,6 +435,11 @@ def bake_decals(
 def _encode_normals(heights: np.ndarray, surface: Surface, slopes: np.ndarray) -> np.ndarray:
     rows, cols = slopes.shape[:2]
     normals = np.empty((rows, cols, 4), np.uint8)
+    if zigmaps is not None:
+        heights = np.ascontiguousarray(heights, np.float32)
+        water = _zig_water(surface.water)
+        zigmaps.encode_normals(normals, cols, slopes, heights, heights.shape[1], *water)
+        return normals
     height_rows = _axis(rows, heights.shape[0], False)
     height_cols = _axis(cols, heights.shape[1], False)
     for start in range(0, rows, CHUNK_ROWS):
@@ -412,7 +487,9 @@ def _decal_layer(
         if (texture := textures.get(path, tile, tile)) is None:
             continue
         top, left = i // per_row * tile, i % per_row * tile
-        atlas[top:top + tile, left:left + tile] = _to_bytes(_tile(texture, tile))
+        if texture.shape[:2] != (tile, tile):
+            texture = _to_bytes(_tile(texture, tile))
+        atlas[top:top + tile, left:left + tile] = texture
         # inset by half a texel, so a tile's edge doesn't take its neighbour's
         height = len(atlas)
         rects[path] = (
@@ -421,6 +498,19 @@ def _decal_layer(
 
     grid = heights[::step, ::step]
     rows, cols = grid.shape
+    if zigmaps is not None:
+        values = [
+            (*_decal_frame(decal)[:6], *rect, decal.cut_off, decal.near_cut_off)
+            for decal in decals
+            if (rect := rects.get(decal.textures[0].lower())) is not None
+        ]
+        vertex_bytes, index_bytes = zigmaps.decal_mesh(
+            np.ascontiguousarray(grid, np.float32), cols, step, np.array(values, np.float32),
+        )
+        if not index_bytes:
+            return None
+        vertices = np.frombuffer(vertex_bytes, np.float32).reshape(-1, DECAL_VERTEX_FLOATS)
+        return DecalLayer(atlas, vertices, np.frombuffer(index_bytes, np.uint32))
     vertices, indices, count = [], [], 0
     for decal in decals:
         if (rect := rects.get(decal.textures[0].lower())) is None:
@@ -491,12 +581,15 @@ def _bake_details(
     """
     pixels_per_unit = cols / (heights.shape[1] - 1)
     corner_slopes = _slopes(heights)
-    slope_rows = _axis(rows, heights.shape[0], False)
-    slope_cols = _axis(cols, heights.shape[1], False)
     slopes = np.empty((rows, cols, 2), np.float32)
-    for start in range(0, rows, CHUNK_ROWS):
-        chunk = slice(start, start + CHUNK_ROWS)
-        slopes[chunk] = _resample(corner_slopes, slope_rows.part(chunk), slope_cols)
+    if zigmaps is not None:
+        zigmaps.resample(slopes, rows, cols, corner_slopes, corner_slopes.shape[1], 2, False)
+    else:
+        slope_rows = _axis(rows, heights.shape[0], False)
+        slope_cols = _axis(cols, heights.shape[1], False)
+        for start in range(0, rows, CHUNK_ROWS):
+            chunk = slice(start, start + CHUNK_ROWS)
+            slopes[chunk] = _resample(corner_slopes, slope_rows.part(chunk), slope_cols)
     overlay = np.zeros((rows, cols, 4), np.uint8) if ALBEDO_DECAL in kinds else None
     for decal in surface.decals:
         if cancelled():
@@ -603,7 +696,6 @@ def _draw_decal(
     texture = textures.get(decal.textures[0], width * pixels_per_unit, depth * pixels_per_unit)
     if texture is None:
         return
-    texture = texture.astype(np.float32)
     frame = _decal_frame(decal)
     x0, z0, cos, sin = frame.x0, frame.z0, frame.cos, frame.sin
     rows, cols = slopes.shape[:2]
@@ -613,6 +705,14 @@ def _draw_decal(
     bottom = min(rows, math.ceil(frame.bounds[3] * pixels_per_unit))
     if left >= right or top >= bottom:
         return
+    if zigmaps is not None:
+        target = np.empty(0, np.uint8) if overlay is None else overlay
+        zigmaps.draw_decal(
+            decal.kind, target, slopes, cols, texture, texture.shape[1], texture.shape[0],
+            pixels_per_unit, x0, z0, width, depth, cos, sin, left, top, right, bottom,
+        )
+        return
+    texture = texture.astype(np.float32)
     xs = (np.arange(left, right, dtype=np.float32) + 0.5) / pixels_per_unit - x0
     height, width_px = texture.shape[:2]
     for start in range(top, bottom, CHUNK_ROWS):

@@ -29,3 +29,5 @@ client_venv
 .cache
 .zig-cache
 zig-pkg
+zig-out
+zigmaps.so
