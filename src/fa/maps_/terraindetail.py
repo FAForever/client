@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +35,7 @@ from src.fa.maps_.surfacebake import bake_layers
 from src.fa.maps_.surfacebake import bake_relief
 from src.fa.maps_.surfacebake import bake_surface
 from src.fa.maps_.surfacebake import sky_amount
+from src.fa.maps_.terrainmesh import DECAL_VERTEX_FLOATS
 from src.fa.maps_.terrainmesh import DecalGeometry
 from src.fa.maps_.terrainmesh import MeshBytes
 from src.fa.maps_.terrainmesh import TerrainGeometry
@@ -318,6 +320,25 @@ class TerrainSource:
             files.close()
 
 
+def _describe(result: np.ndarray | GpuBase | GpuDecals) -> str:
+    if isinstance(result, np.ndarray):
+        mean = result[..., :3].reshape(-1, 3).mean(axis=0).round().tolist()
+        return f"{result.shape[1]}x{result.shape[0]} image, average colour {mean}"
+    normals = f"normals {result.normals.width}x{result.normals.height}"
+    if isinstance(result, GpuDecals):
+        if result.atlas is None or result.mesh is None:
+            return f"{normals}, no colour decals"
+        vertices = result.mesh.vertices.size() // (DECAL_VERTEX_FLOATS * 4)
+        atlas = f"{result.atlas.width}x{result.atlas.height}"
+        return f"{normals}, colour decals: {vertices} vertices, {atlas} atlas"
+    vertices = result.mesh.vertices.size() // (8 * 4)
+    strata = [f"{texture.width}x{texture.height}" for texture in result.strata]
+    return (
+        f"mesh of {vertices} vertices from {result.mesh.low} to {result.mesh.high}, {normals}, "
+        f"strata {strata}"
+    )
+
+
 class DetailOptions(QObject):
     detailChanged = pyqtSignal()
     textureSizeChanged = pyqtSignal()
@@ -346,6 +367,7 @@ class DetailOptions(QObject):
         self._generation = 0
         self._future: Future | None = None
         self._apply: Callable[[Any], None] = self._apply_bake
+        self._started = 0.0
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_INTERVAL)
         self._timer.timeout.connect(self._check)
@@ -373,6 +395,7 @@ class DetailOptions(QObject):
         generation = self._generation
         self._future = _executor.submit(work, lambda: generation != self._generation)
         self._apply = apply
+        self._started = time.perf_counter()
         self._timer.start()
         self.bakingChanged.emit()
 
@@ -389,12 +412,21 @@ class DetailOptions(QObject):
         try:
             result = future.result()
         except Exception as e:
-            logger.warning("Could not make the %s map texture: %s", DETAIL_NAMES[self._detail], e)
+            logger.warning(
+                "Could not make the %s map texture: %s", DETAIL_NAMES[self._detail], e,
+                exc_info=True,
+            )
             if apply == self._apply_bake:
                 self._detail = self._shown
                 self.detailChanged.emit()
             return
         if result is not None:
+            part = "" if apply == self._apply_bake else " decals"
+            logger.info(
+                "Map %s%s at %d px made in %.1f s", DETAIL_NAMES[self._detail], part,
+                self._texture_size, time.perf_counter() - self._started,
+            )
+            logger.debug("Map texture made: %s", _describe(result))
             apply(result)
 
     def _apply_bake(self, result: np.ndarray | GpuBase) -> None:
