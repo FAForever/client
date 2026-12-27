@@ -1,6 +1,13 @@
 0.x.x
 =====
 
+0.29.2
+* Fix compatibility with server
+* Load chatterlist faster
+* Add 3D map previews with unit wrecks and hillshade
+* Rework replay details window (build order, front line, map playback, sharing tabs)
+* Require Python 3.15 and PyQt 6.11
+
 0.29.1
 * Add C++ (Juice) ICE adapter support
 * Allow hiding some of the main tabs
