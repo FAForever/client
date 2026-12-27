@@ -502,14 +502,6 @@ View3D {
                 }
             }
 
-            BusyIndicator {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: running
-                running: view.detail !== null && view.detail.baking
-                implicitWidth: 28
-                implicitHeight: 28
-            }
-
             ToolButton {
                 id: help
                 anchors.verticalCenter: parent.verticalCenter
@@ -553,6 +545,36 @@ View3D {
                                 + "Larger textures take longer to make and more video memory."
                             : "")
                 }
+            }
+        }
+    }
+
+    Rectangle {
+        anchors { right: parent.right; bottom: parent.bottom; margins: 8 }
+        visible: view.detail !== null && view.detail.baking
+        width: loading.implicitWidth + 16
+        height: loading.implicitHeight + 8
+        radius: 4
+        color: "#c0202020"
+        palette: controls.palette
+
+        Row {
+            id: loading
+            anchors.centerIn: parent
+            spacing: 6
+
+            BusyIndicator {
+                anchors.verticalCenter: parent.verticalCenter
+                running: parent.parent.visible
+                implicitWidth: 24
+                implicitHeight: 24
+            }
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Loading detail"
+                color: "#e0e0e0"
+                font.pixelSize: 14
             }
         }
     }
