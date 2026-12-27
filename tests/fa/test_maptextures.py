@@ -34,7 +34,7 @@ ARGB_MASKS = (0xFF0000, 0xFF00, 0xFF, 0xFF000000)
 
 
 def dds(
-        width: int, height: int, levels: list[bytes], fourcc: bytes = b"", mipmaps: int = 0,
+    width: int, height: int, levels: list[bytes], fourcc: bytes = b"", mipmaps: int = 0,
 ) -> bytes:
     header = bytearray(128)
     header[:4] = b"DDS "
@@ -124,11 +124,11 @@ def cstr(text: str) -> bytes:
 
 
 def scmap_bytes(
-        version: int,
-        strata: list[tuple[str, float]],
-        decals: list[Decal],
-        masks: tuple[np.ndarray, np.ndarray],
-        water: bool = True,
+    version: int,
+    strata: list[tuple[str, float]],
+    decals: list[Decal],
+    masks: tuple[np.ndarray, np.ndarray],
+    water: bool = True,
 ) -> bytes:
     # multiplier, sun direction, ambience, sun color, shadow color, specular, bloom and fog
     colors = (0.1, 0.2, 0.3, 1.1, 1.2, 1.3, 0.4, 0.5, 0.6)

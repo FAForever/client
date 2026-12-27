@@ -591,11 +591,11 @@ def _decal_frame(decal: Decal) -> _DecalFrame:
 
 
 def _draw_decal(
-        decal: Decal,
-        textures: _Textures,
-        overlay: np.ndarray | None,
-        slopes: np.ndarray,
-        pixels_per_unit: float,
+    decal: Decal,
+    textures: _Textures,
+    overlay: np.ndarray | None,
+    slopes: np.ndarray,
+    pixels_per_unit: float,
 ) -> None:
     width, _, depth = decal.scale
     if width <= 0 or depth <= 0:

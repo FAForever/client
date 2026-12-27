@@ -68,11 +68,11 @@ def decode_dds(
 
 
 def _decode_uncompressed(
-        body: memoryview,
-        width: int,
-        height: int,
-        bits: int,
-        masks: list[int],
+    body: memoryview,
+    width: int,
+    height: int,
+    bits: int,
+    masks: list[int],
 ) -> np.ndarray:
     if bits not in (8, 16, 24, 32):
         raise ValueError(f"Unsupported DDS bit count {bits}")

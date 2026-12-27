@@ -286,10 +286,10 @@ class TerrainSource:
         return bool(self._archives)
 
     def bake(
-            self,
-            detail: Detail,
-            size: int,
-            cancelled: Callable[[], bool],
+        self,
+        detail: Detail,
+        size: int,
+        cancelled: Callable[[], bool],
     ) -> np.ndarray | GpuBase | None:
         if detail == Detail.RELIEF:
             terrain = self._terrain
@@ -326,12 +326,12 @@ class DetailOptions(QObject):
     shownChanged = pyqtSignal()
 
     def __init__(
-            self,
-            source: TerrainSource,
-            show: Callable[[QImage], None],
-            detail: int,
-            texture_size: int,
-            parent: QObject | None = None,
+        self,
+        source: TerrainSource,
+        show: Callable[[QImage], None],
+        detail: int,
+        texture_size: int,
+        parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._source = source
@@ -404,10 +404,10 @@ class DetailOptions(QObject):
         self._submit(lambda cancelled: self._source.bake_decals(size, cancelled), layers.add_decals)
 
     def _display(
-            self,
-            detail: Detail,
-            image: QImage | None = None,
-            layers: GpuLayers | None = None,
+        self,
+        detail: Detail,
+        image: QImage | None = None,
+        layers: GpuLayers | None = None,
     ) -> None:
         if image is not None:
             self._show(image)

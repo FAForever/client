@@ -206,9 +206,9 @@ def height_at(heights: np.ndarray, x: float, z: float) -> float:
 
 
 def map_markers(
-        positions: dict[str, dict[str, QPointF]],
-        armies: dict[str, dict] | None,
-        heights: np.ndarray,
+    positions: dict[str, dict[str, QPointF]],
+    armies: dict[str, dict] | None,
+    heights: np.ndarray,
 ) -> list[dict[str, float | str]]:
     """Resource markers, then spawns, those of armies in the game only if armies are given."""
     markers = []
@@ -490,14 +490,14 @@ def light_rotation(sun_direction: tuple[float, float, float]) -> QQuaternion:
 
 class MapViewer3D(QQuickView):
     def __init__(
-            self,
-            terrain: Terrain,
-            texture: QImage,
-            transient_parent: QWindow | None = None,
-            props: list[MapProp] | None = None,
-            wrecks: list[Wreck] | None = None,
-            source: TerrainSource | None = None,
-            markers: list[dict[str, float | str]] | None = None,
+        self,
+        terrain: Terrain,
+        texture: QImage,
+        transient_parent: QWindow | None = None,
+        props: list[MapProp] | None = None,
+        wrecks: list[Wreck] | None = None,
+        source: TerrainSource | None = None,
+        markers: list[dict[str, float | str]] | None = None,
     ) -> None:
         super().__init__()
         if transient_parent is not None:
