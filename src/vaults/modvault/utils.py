@@ -34,8 +34,6 @@ def setModFolder():
         getInstalledMods()
 
 
-MODVAULT_DOWNLOAD_ROOT = "{}/faf/vault/".format(Settings.get('content/host'))
-
 installedMods: list[ModInfo] = []  # This is a global list that should be kept intact.
 # So it should be cleared using installedMods[:] = []
 

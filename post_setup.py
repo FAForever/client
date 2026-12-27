@@ -34,7 +34,7 @@ def remove_some_redundant_qt_files() -> None:
     plugins_dir = app_qt6 / "plugins"
     for plugin in plugins_dir.iterdir():
         for file in plugin.iterdir():
-            if file.name in libfiles + redundant_plugins_files:
+            if file.is_file() and file.name in libfiles + redundant_plugins_files:
                 print(f"Removing {file}...")
                 file.unlink()
 

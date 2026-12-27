@@ -185,7 +185,12 @@ class ChatController(QObject):
         if cinfo.name not in self._chatters:
             chatter = Chatter(cinfo.name, cinfo.hostname, bool(cinfo.away))
             self._chatters[chatter.name] = chatter
-            self._join_chatter_to_his_privchannel(chatter.name)
+            if chatter.name == self._connection.nickname:
+                for channel in self._channels.values():
+                    if channel.id_key.type == ChannelType.PRIVATE:
+                        self._add_me_to_channel(channel)
+            else:
+                self._join_chatter_to_his_privchannel(chatter.name)
             return chatter
         chatter = self._chatters[cinfo.name]
         if cinfo.away is not None:
@@ -379,20 +384,13 @@ class ChatController(QObject):
         channel.update(topic=topic)
 
     def _at_connected(self):
-        privchannels = self._save_privchannels()
-        self._channels.clear()
         self._chatters.clear()
         self._ccs.clear()
         self._hidden.clear()
+        for cid in list(self._channels):
+            if cid.type == ChannelType.PUBLIC:
+                self._connection.join(cid.name)
         self._model.connected = True
-        self._restore_privchannels(privchannels)
-
-    def _save_privchannels(self):
-        return [c for c in self._channels if c.type == ChannelType.PRIVATE]
-
-    def _restore_privchannels(self, cids):
-        for cid in cids:
-            self.join_channel(cid)
 
     def _at_disconnected(self):
         self._model.connected = False

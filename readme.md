@@ -9,8 +9,8 @@ This is the source code for the FA Forever Lobby.
 
 Pre-requisites are:
 
-- Python 3.14+
-- PyQt >= 6.7
+- Python 3.15+
+- PyQt >= 6.11
 - Requirements as in the [requirements](requirements.txt) file.
 
 

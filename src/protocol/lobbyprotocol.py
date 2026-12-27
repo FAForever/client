@@ -10,28 +10,65 @@ class ServerMessage(Mapping[str, Any]):
     def __delitem__(self, key: str, /) -> None: ...
 
 
+class FailedMessageCommand(TypedDict):
+    command: Literal["failed_message"]
+    request_id: str | None
+    message: str
+    message_key: Literal["message.invalid", "message.unknown"]
+    errors: list[str]
+
+
 class GameJoinFailedCommand(TypedDict):
     command: Literal["game_join_failed"]
-    reason: Literal["game_not_ready", "host_left_game", "bad_password"]
+    request_id: str | None
+    reason: Literal[
+        "game_not_ready",
+        "host_left_game",
+        "bad_password",
+        "not_eligible",
+        "player_not_ready",
+        "unknown_player",
+    ]
+    uid: int
+
+
+class GameHostFailedCommand(TypedDict):
+    command: Literal["game_host_failed"]
+    request_id: str
+    reason: Literal[
+        "title_empty",
+        "title_not_ascii",
+        "unknown_featured_mod",
+        "unknown_leaderboard",
+        "unknown_player",
+        "player_not_ready",
+    ]
+
+
+class GameRestoreFailedCommand(TypedDict):
+    command: Literal["game_restore_failed"]
+    request_id: str
+    reason: Literal["game_not_found", "player_not_ready", "not_in_game", "player_ended"]
     uid: int
 
 
 class GameLaunchCommand(TypedDict):
     command: Literal["game_launch"]
-    args: list[str | int]
     uid: int
-    mod: str
-    game_type: str
     name: str
+    mod: str
+    init_mode: int
+    game_type: str
     rating_type: str
+    mapname: str
+    map_position: int | None
+    expected_players: int | None
+    game_options: dict[str, str]
+    team: int | None
+    faction: str | None
 
-    init_mode: NotRequired[int]
-    mapname: NotRequired[str]
-    team: NotRequired[int]
-    faction: NotRequired[int]
-    expected_players: NotRequired[int]
-    map_position: NotRequired[int]
-    game_options: NotRequired[dict[str, Any]]
+    # deprecated, always empty
+    args: NotRequired[list[str]]
 
 
 class MatchFoundCommand(TypedDict):

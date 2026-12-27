@@ -3,12 +3,15 @@ from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QLabel
 from PyQt6.QtWidgets import QMenu
 
+from src import config
 from src import util
 from src.client.clientstate import ClientState
 
 
 class StatusLogo(QLabel):
     disconnect_requested = pyqtSignal()
+    logout_requested = pyqtSignal()
+    switch_server_requested = pyqtSignal(str)
     reconnect_requested = pyqtSignal()
     chat_reconnect_requested = pyqtSignal()
     about_dialog_requested = pyqtSignal()
@@ -73,6 +76,13 @@ class StatusLogo(QLabel):
         ]:
             menu.addAction(rc)
 
+        logout = menu.addAction('Log out')
+        switch_actions = {
+            menu.addAction(f"Switch to {config.defaults[env]['display_name']}"): env
+            for env in config.SELECTABLE_ENVIRONMENTS
+            if env != config.environment
+        }
+        menu.addSeparator()
         menu.addAction(conn)
         menu.addAction(about)
 
@@ -83,6 +93,10 @@ class StatusLogo(QLabel):
             self.reconnect_requested.emit()
         elif action == crc:
             self.chat_reconnect_requested.emit()
+        elif action == logout:
+            self.logout_requested.emit()
+        elif action in switch_actions:
+            self.switch_server_requested.emit(switch_actions[action])
         elif action == conn:
             self.connectivity_dialog_requested.emit()
         elif action == about:
