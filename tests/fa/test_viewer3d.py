@@ -8,11 +8,13 @@ from src import config
 from src.fa.maps_.heightmap import Terrain
 from src.fa.maps_.props import MapProp
 from src.fa.maps_.viewer3d import AXES_SETTING
+from src.fa.maps_.viewer3d import DETAIL_SETTING
 from src.fa.maps_.viewer3d import FROM_WATER_SETTING
 from src.fa.maps_.viewer3d import GRID_STEP_SETTING
 from src.fa.maps_.viewer3d import HEIGHT_SCALE_SETTING
 from src.fa.maps_.viewer3d import MAX_LATTICE_LEVELS
 from src.fa.maps_.viewer3d import PROPS_SETTING
+from src.fa.maps_.viewer3d import TEXTURE_SIZE_SETTING
 from src.fa.maps_.viewer3d import WRECKS_SETTING
 from src.fa.maps_.viewer3d import MapViewer3D
 from src.fa.maps_.viewer3d import PropMarkers
@@ -224,13 +226,23 @@ PROPS = [
 WRECKS = [Wreck("uel0202", 8.0, 4.0, optional=False), Wreck("xxx0000", 2.0, 2.0, optional=True)]
 
 
+class PreviewOnlySource:
+    textures_available = False
+
+    def __init__(self, preview: QImage) -> None:
+        self.preview = preview
+
+
 def make_viewer(
-    props: list[MapProp] | None = None, wrecks: list[Wreck] | None = None,
+    props: list[MapProp] | None = None,
+    wrecks: list[Wreck] | None = None,
+    detail: bool = False,
 ) -> MapViewer3D:
     texture = QImage(16, 16, QImage.Format.Format_RGBA8888)
     texture.fill(QColor("green"))
     terrain = Terrain(np.zeros((17, 17), np.float32), 5.0, (0.6, 0.8, 0.0))
-    return MapViewer3D(terrain, texture, None, props, wrecks)
+    source = PreviewOnlySource(texture) if detail else None
+    return MapViewer3D(terrain, texture, None, props, wrecks, source)
 
 
 def test_wreck_markers(application):
@@ -304,6 +316,20 @@ def test_map_viewer_loads(application, settings, caplog):
     viewer = make_viewer()
     assert viewer.loaded()
     assert not caplog.records
+    viewer.deleteLater()
+
+
+def test_map_viewer_loads_with_detail(application, settings, qtlog):
+    viewer = make_viewer(detail=True)
+    assert viewer.loaded()
+    assert viewer.rootObject().property("detail") is viewer.detail
+    assert not viewer.rootObject().property("gameLighting")
+    viewer.detail.textureSize = 4096
+    viewer.show()
+    viewer.close()
+    settings.assert_any_call(DETAIL_SETTING, 0)
+    settings.assert_any_call(TEXTURE_SIZE_SETTING, 4096)
+    assert not [record.message for record in qtlog.records]
     viewer.deleteLater()
 
 

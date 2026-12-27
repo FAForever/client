@@ -29,6 +29,9 @@ from src import util
 from src.fa.maps_.heightmap import Terrain
 from src.fa.maps_.previewdialog import FROM_WATER_SETTING
 from src.fa.maps_.props import MapProp
+from src.fa.maps_.terraindetail import DEFAULT_TEXTURE_SIZE
+from src.fa.maps_.terraindetail import DetailOptions
+from src.fa.maps_.terraindetail import TerrainSource
 from src.fa.maps_.wrecks import Wreck
 from src.replays.replaydetails.pixmaps import units_pixmaps
 
@@ -41,6 +44,8 @@ HEIGHT_SCALE_SETTING = "mapPreview/heightScale3d"
 GRID_STEP_SETTING = "mapPreview/gridStep3d"
 PROPS_SETTING = "mapPreview/props3d"
 WRECKS_SETTING = "mapPreview/wrecks3d"
+DETAIL_SETTING = "mapPreview/detail3d"
+TEXTURE_SIZE_SETTING = "mapPreview/textureSize3d"
 PROP_COLORS = {"rock": (0.36, 0.80, 0.36), "tree": (0.90, 0.78, 0.29), "other": (0.62, 0.62, 0.62)}
 PROP_FACE_SHADES = (1.0, 0.8, 0.65, 0.85)
 LATTICE_COLUMNS = 12
@@ -94,10 +99,13 @@ class TerrainGeometry(QQuick3DGeometry):
 class ImageTexture(QQuick3DTextureData):
     def __init__(self, image: QImage) -> None:
         super().__init__()
-        image = image.convertToFormat(QImage.Format.Format_RGBA8888)
-        self.setSize(QSize(image.width(), image.height()))
         self.setFormat(QQuick3DTextureData.Format.RGBA8)
         self.setHasTransparency(False)
+        self.set_image(image)
+
+    def set_image(self, image: QImage) -> None:
+        image = image.convertToFormat(QImage.Format.Format_RGBA8888)
+        self.setSize(QSize(image.width(), image.height()))
         self.setTextureData(image.constBits().asstring(image.sizeInBytes()))
 
 
@@ -470,6 +478,7 @@ class MapViewer3D(QQuickView):
             transient_parent: QWindow | None = None,
             props: list[MapProp] | None = None,
             wrecks: list[Wreck] | None = None,
+            source: TerrainSource | None = None,
     ) -> None:
         super().__init__()
         if transient_parent is not None:
@@ -504,6 +513,15 @@ class MapViewer3D(QQuickView):
             self,
         )
         self.props = PropMarkers(props, terrain.heights, self) if props else None
+        self.detail = None
+        if source is not None:
+            self.detail = DetailOptions(
+                source,
+                self._texture.set_image,
+                config.Settings.get(DETAIL_SETTING, 0, type=int),
+                config.Settings.get(TEXTURE_SIZE_SETTING, DEFAULT_TEXTURE_SIZE, type=int),
+                self,
+            )
         initial_properties = {
             "terrainGeometry": self._geometry,
             "options": self.options,
@@ -517,6 +535,8 @@ class MapViewer3D(QQuickView):
         }
         if self.props is not None:
             initial_properties["props"] = self.props
+        if self.detail is not None:
+            initial_properties["detail"] = self.detail
         self.setInitialProperties(initial_properties)
         self._icon_provider = UnitIconProvider()
         self.engine().addImageProvider("units", self._icon_provider)
@@ -524,6 +544,8 @@ class MapViewer3D(QQuickView):
         self.setSource(QUrl.fromLocalFile(QML_FILE))
         self.log_warnings(self.errors())
         self.closing.connect(self.save_settings)
+        if self.detail is not None:
+            self.closing.connect(self.detail.cancel)
 
     def log_warnings(self, warnings: list[QQmlError]) -> None:
         for warning in warnings:
@@ -536,6 +558,9 @@ class MapViewer3D(QQuickView):
         config.Settings.set(FROM_WATER_SETTING, self.options.fromWater)
         config.Settings.set(PROPS_SETTING, self.options.showProps)
         config.Settings.set(WRECKS_SETTING, self.options.showWrecks)
+        if self.detail is not None:
+            config.Settings.set(DETAIL_SETTING, self.detail.detail)
+            config.Settings.set(TEXTURE_SIZE_SETTING, self.detail.textureSize)
 
     def loaded(self) -> bool:
         return self.status() == QQuickView.Status.Ready

@@ -30,6 +30,7 @@ from src.fa.maps_.props import read_map_props
 from src.fa.maps_.wrecks import Wreck
 from src.fa.maps_.wrecks import read_map_wrecks
 from src.util import THEME
+lazy from src.fa.maps_.terraindetail import TerrainSource
 lazy from src.fa.maps_.viewer3d import MapViewer3D
 
 logger = logging.getLogger(__name__)
@@ -202,7 +203,8 @@ class MapPreviewDialog(QDialog):
             return "Could not read this map's terrain."
         texture = self._render().toImage()
         props = read_map_props(self._scmap)
-        viewer = MapViewer3D(terrain, texture, transient_parent, props, self.load_wrecks())
+        source = TerrainSource(self._scmap, terrain, texture, self._render)
+        viewer = MapViewer3D(terrain, texture, transient_parent, props, self.load_wrecks(), source)
         if not viewer.loaded():
             viewer.deleteLater()
             return "3D view is not available, see the log."

@@ -10,6 +10,8 @@ View3D {
     // showAxes, heightScale and the lattice built for that scale
     required property QtObject options
     property QtObject props: null
+    property QtObject detail: null
+    readonly property bool gameLighting: detail !== null && detail.gameLighting
     required property var wrecks
     property string hoveredWreck: ""
     required property TextureData terrainTexture
@@ -70,9 +72,11 @@ View3D {
             pickable: true
             materials: PrincipledMaterial {
                 baseColorMap: terrainMap
+                lighting: view.gameLighting ? PrincipledMaterial.NoLighting
+                                            : PrincipledMaterial.FragmentLighting
                 // the preview already has the game's lighting baked in, keep part of it unlit
                 emissiveMap: terrainMap
-                emissiveFactor: Qt.vector3d(0.4, 0.4, 0.4)
+                emissiveFactor: view.gameLighting ? Qt.vector3d(0, 0, 0) : Qt.vector3d(0.4, 0.4, 0.4)
                 roughness: 1
                 metalness: 0
                 cullMode: Material.NoCulling
@@ -370,6 +374,72 @@ View3D {
                 onToggled: view.options.showWrecks = checked
             }
 
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: view.detail !== null
+                text: "Detail"
+            }
+
+            ComboBox {
+                id: detailLevel
+                anchors.verticalCenter: parent.verticalCenter
+                visible: view.detail !== null
+                implicitContentWidthPolicy: ComboBox.WidestText
+                model: view.detail !== null ? view.detail.details : []
+                textRole: "text"
+                valueRole: "value"
+                onActivated: view.detail.detail = currentValue
+                Component.onCompleted: selectCurrent()
+
+                function selectCurrent() {
+                    if (view.detail !== null)
+                        currentIndex = indexOfValue(view.detail.detail)
+                }
+
+                Connections {
+                    target: view.detail
+                    function onDetailChanged() { detailLevel.selectCurrent() }
+                }
+
+                delegate: ItemDelegate {
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width
+                    text: modelData.text
+                    enabled: modelData.enabled
+                    highlighted: detailLevel.highlightedIndex === index
+                }
+            }
+
+            ComboBox {
+                id: textureSize
+                anchors.verticalCenter: parent.verticalCenter
+                visible: view.detail !== null
+                enabled: view.detail !== null && view.detail.detail !== 0
+                model: view.detail !== null ? view.detail.textureSizes : []
+                displayText: `${currentText} px`
+                onActivated: view.detail.textureSize = currentValue
+                Component.onCompleted: selectCurrent()
+
+                function selectCurrent() {
+                    if (view.detail !== null)
+                        currentIndex = indexOfValue(view.detail.textureSize)
+                }
+
+                Connections {
+                    target: view.detail
+                    function onTextureSizeChanged() { textureSize.selectCurrent() }
+                }
+            }
+
+            BusyIndicator {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: running
+                running: view.detail !== null && view.detail.baking
+                implicitWidth: 28
+                implicitHeight: 28
+            }
+
             ToolButton {
                 id: help
                 anchors.verticalCenter: parent.verticalCenter
@@ -404,6 +474,12 @@ View3D {
                         + (view.wrecks.length > 0
                             ? "\n\nWrecks: icons of the units they are made from,\n"
                                 + "faded ones appear only with some lobby options."
+                            : "")
+                        + (view.detail !== null
+                            ? "\n\nDetail: Relief adds the fine relief the preview image misses.\n"
+                                + "Textures paint the map's terrain layers lit like in the game,\n"
+                                + "optionally with its decals; they need Forged Alliance's game files.\n"
+                                + "Larger textures take longer to make and more video memory."
                             : "")
                 }
             }

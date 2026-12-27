@@ -170,6 +170,7 @@ def replay_map_preview(
         *,
         scale: int = 1,
         relief: np.ndarray | None = None,
+        markers_only: bool = False,
 ) -> QPixmap:
     nomap = QPixmap(os.path.join(util.COMMON_DIR, "games", "unknown_map.png"))
     folder_path = folderForMap(replay.map_folder_name())
@@ -182,4 +183,6 @@ def replay_map_preview(
     }
     for army in armies.values():
         army["hexcolor"] = army_color(army)
-    return create_large_preview(folder_path, armies, scale=scale, relief=relief)
+    return create_large_preview(
+        folder_path, armies, scale=scale, relief=relief, markers_only=markers_only,
+    )

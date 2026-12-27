@@ -4,6 +4,7 @@ import os
 import struct
 
 from PyQt6.QtCore import QRectF
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QImage
 from PyQt6.QtGui import QPainter
 from PyQt6.QtGui import QPixmap
@@ -72,6 +73,7 @@ def create_large_preview(
         *,
         scale: int = 1,
         relief: np.ndarray | None = None,
+        markers_only: bool = False,
 ) -> QPixmap:
     scmap = get_scmap_file(mapdir)
     assert scmap is not None
@@ -86,7 +88,11 @@ def create_large_preview(
     except Exception as e:
         logger.warning("Could not extract map data %s", e)
         return QPixmap()
-    if relief is not None:
+    if markers_only:
+        image = QImage(mapdata.image.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        mapdata = mapdata._replace(image=image)
+    elif relief is not None:
         try:
             add_hillshade(mapdata.image, relief)
         except ValueError as e:
@@ -101,9 +107,12 @@ def create_largest_preview(
         armies: dict | None = None,
         *,
         relief: np.ndarray | None = None,
+        markers_only: bool = False,
 ) -> QPixmap:
     scale = largest_preview_scale(screen)
-    return create_large_preview(mapdir, armies=armies, scale=scale, relief=relief)
+    return create_large_preview(
+        mapdir, armies=armies, scale=scale, relief=relief, markers_only=markers_only,
+    )
 
 
 def largest_preview_scale(screen: QScreen | None) -> int:

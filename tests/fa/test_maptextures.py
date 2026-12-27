@@ -1,0 +1,392 @@
+import math
+import struct
+import zipfile
+
+import numpy as np
+import pytest
+from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QImage
+
+from src.fa.maps_.dds import decode_dds
+from src.fa.maps_.gamefiles import GameFiles
+from src.fa.maps_.preview import create_large_preview
+from src.fa.maps_.scmap import Decal
+from src.fa.maps_.scmap import Stratum
+from src.fa.maps_.scmap import Surface
+from src.fa.maps_.scmap import read_surface
+from src.fa.maps_.surfacebake import Detail
+from src.fa.maps_.surfacebake import bake_relief
+from src.fa.maps_.surfacebake import bake_surface
+from src.fa.maps_.surfacebake import texture_shape
+from src.fa.maps_.terraindetail import DetailOptions
+
+RED = (255, 0, 0, 255)
+BLUE = (0, 0, 255, 255)
+ARGB_MASKS = (0xFF0000, 0xFF00, 0xFF, 0xFF000000)
+
+
+def dds(width: int, height: int, levels: list[bytes], fourcc: bytes = b"") -> bytes:
+    header = bytearray(128)
+    header[:4] = b"DDS "
+    struct.pack_into("<IIII", header, 4, 124, 0, height, width)
+    struct.pack_into("<I", header, 28, len(levels))
+    struct.pack_into("<II", header, 76, 32, 0x4 if fourcc else 0x41)
+    header[84:88] = fourcc or bytes(4)
+    struct.pack_into("<5I", header, 88, 32, *ARGB_MASKS)
+    return bytes(header) + b"".join(levels)
+
+
+def argb(pixels: np.ndarray) -> bytes:
+    return np.ascontiguousarray(pixels[..., [2, 1, 0, 3]]).astype(np.uint8).tobytes()
+
+
+def rgba_dds(pixels: np.ndarray) -> bytes:
+    return dds(pixels.shape[1], pixels.shape[0], [argb(pixels)])
+
+
+def solid(color: tuple[int, ...], size: int = 4) -> np.ndarray:
+    return np.tile(np.array(color, np.uint8), (size, size, 1))
+
+
+def indices(bits: int, count: int = 16) -> int:
+    return sum((k % (1 << bits)) << (bits * k) for k in range(count))
+
+
+def test_decode_bc1():
+    block = struct.pack("<HHI", 0xF800, 0x001F, indices(2))
+    image = decode_dds(dds(4, 4, [block], b"DXT1"))
+    assert image.shape == (4, 4, 4)
+    assert image[0].tolist() == [list(RED), list(BLUE), [170, 0, 85, 255], [85, 0, 170, 255]]
+
+
+def test_decode_bc1_with_transparency():
+    block = struct.pack("<HHI", 0x001F, 0xF800, indices(2))
+    image = decode_dds(dds(4, 4, [block], b"DXT1"))
+    assert image[0, 2].tolist() == [127, 0, 127, 255]
+    assert image[0, 3].tolist() == [0, 0, 0, 0]
+
+
+@pytest.mark.parametrize(
+    ("a0", "a1", "expected"), [
+        (255, 0, [255, 0, 218, 182, 145, 109, 72, 36]),
+        (0, 255, [0, 255, 51, 102, 153, 204, 0, 255]),
+    ],
+)
+def test_decode_bc3_alpha(a0, a1, expected):
+    alpha = bytes([a0, a1]) + indices(3).to_bytes(6, "little")
+    color = struct.pack("<HHI", 0x001F, 0xF800, 0xFFFFFFFF)
+    image = decode_dds(dds(4, 4, [alpha + color], b"DXT5"))
+    assert image[0:2, :, 3].ravel().tolist() == expected
+    # unlike DXT1 blocks with these colors, never transparent
+    assert image[0, 0, :3].tolist() == [170, 0, 85]
+
+
+def test_decode_bc2_alpha():
+    alpha = bytes([0x10, 0x32] + [0xFF] * 6)
+    color = struct.pack("<HHI", 0xF800, 0x001F, 0)
+    image = decode_dds(dds(4, 4, [alpha + color], b"DXT3"))
+    assert image[0, :, 3].tolist() == [0, 17, 34, 51]
+
+
+def test_decode_uncompressed():
+    pixels = np.array([[RED, BLUE], [(1, 2, 3, 4), (5, 6, 7, 8)]], np.uint8)
+    np.testing.assert_array_equal(decode_dds(rgba_dds(pixels)), pixels)
+
+
+def test_decode_picks_mipmap_level():
+    levels = [argb(solid((i, 0, 0, 255), 8 >> i)) for i in range(4)]
+    data = dds(8, 8, levels)
+    assert decode_dds(data).shape == (8, 8, 4)
+    assert decode_dds(data, (3, 3))[0, 0, 0] == 1
+    assert decode_dds(data, (1, 1))[0, 0, 0] == 3
+    # missing levels are not read
+    assert decode_dds(data[:-4], (1, 1))[0, 0, 0] == 2
+
+
+@pytest.mark.parametrize("data", [b"", b"DDS " + bytes(124), dds(4, 4, [bytes(8)], b"ATI2")])
+def test_decode_invalid(data):
+    with pytest.raises(ValueError):
+        decode_dds(data)
+
+
+def cstr(text: str) -> bytes:
+    return text.encode() + b"\x00"
+
+
+def scmap_bytes(
+        version: int,
+        strata: list[tuple[str, float]],
+        decals: list[Decal],
+        masks: tuple[np.ndarray, np.ndarray],
+) -> bytes:
+    # multiplier, sun direction, ambience, sun color, shadow color, specular, bloom and fog
+    colors = (0.1, 0.2, 0.3, 1.1, 1.2, 1.3, 0.4, 0.5, 0.6)
+    lighting = struct.pack("<23f", 1.5, 0, 1, 0, *colors, *range(10))
+    data = bytes(30) + struct.pack("<i", 3) + b"dds"
+    data += struct.pack("<iiif", version, 2, 2, 1 / 128) + bytes(9 * 2) + b"\x00"
+    data += cstr("TTerrainXP") + cstr("/background.dds") + cstr("/sky.dds")
+    data += struct.pack("<i", 1) + cstr("name") + cstr("/cube.dds")
+    data += lighting + b"\x01" + struct.pack("<23f", *range(23))
+    data += cstr("/water.dds") + cstr("/ramp.dds")
+    data += struct.pack("<4f", 1, 2, 3, 4)
+    data += b"".join(struct.pack("<2f", 0, 0) + cstr(f"/wave{i}.dds") for i in range(4))
+    data += struct.pack("<i", 1) + cstr("/gen.dds") + cstr("/genramp.dds")
+    data += struct.pack("<17f", *range(17))
+    data += struct.pack("<6i", *range(6)) + (struct.pack("<f", 0) if version > 56 else b"")
+    data += b"".join(cstr(path) + struct.pack("<f", scale) for path, scale in strata)
+    data += b"".join(cstr(f"/normal{i}.dds") + struct.pack("<f", 4) for i in range(9))
+    data += struct.pack("<ii", 0, 0)
+    data += struct.pack("<i", len(decals))
+    for i, decal in enumerate(decals):
+        data += struct.pack("<iii", i, decal.kind, len(decal.textures))
+        data += b"".join(struct.pack("<i", len(path)) + path.encode() for path in decal.textures)
+        data += struct.pack("<9f", *decal.scale, *decal.position, *decal.rotation)
+        data += struct.pack("<ffi", 1000, 0, -1)
+    data += struct.pack("<ii", 1, 7) + cstr("group") + struct.pack("<3i", 2, 0, 1)
+    normal_map = rgba_dds(solid((0, 128, 0, 128), 2))
+    data += struct.pack("<iii", 2, 2, 1) + struct.pack("<i", len(normal_map)) + normal_map
+    for mask in masks:
+        mask_dds = rgba_dds(mask)
+        data += struct.pack("<i", len(mask_dds)) + mask_dds
+    return data + b"water maps, terrain types and props"
+
+
+STRATA = [("/env/lower.dds", 4.0), *((f"/env/layer{i}.dds", float(i)) for i in range(1, 10))]
+DECALS = [
+    Decal(1, ["/env/decal.dds", ""], (8.0, 8.0, 4.0), (1.0, 2.0, 3.0), (0.0, 1.5, 0.0)),
+    Decal(2, ["/env/normals.dds"], (2.0, 2.0, 2.0), (5.0, 6.0, 7.0), (0.0, 0.0, 0.0)),
+]
+
+
+@pytest.mark.parametrize("version", [56, 60])
+def test_read_surface(tmp_path, version):
+    masks = solid((1, 2, 3, 4), 2), solid((5, 6, 7, 8), 2)
+    path = tmp_path / "map.scmap"
+    path.write_bytes(scmap_bytes(version, STRATA, DECALS, masks))
+    surface = read_surface(str(path))
+    assert surface.shader == "TTerrainXP"
+    assert surface.lighting_multiplier == 1.5
+    assert surface.sun_direction == (0, 1, 0)
+    assert surface.sun_ambience == pytest.approx((0.1, 0.2, 0.3))
+    assert surface.sun_color == pytest.approx((1.1, 1.2, 1.3))
+    assert surface.shadow_color == pytest.approx((0.4, 0.5, 0.6))
+    assert surface.strata == [Stratum(*stratum) for stratum in STRATA]
+    assert [decal.textures for decal in surface.decals] == [decal.textures for decal in DECALS]
+    assert surface.decals[0].rotation == pytest.approx(DECALS[0].rotation)
+    np.testing.assert_array_equal(surface.masks[0], masks[0])
+    np.testing.assert_array_equal(surface.masks[1], masks[1])
+
+
+def test_read_surface_truncated(tmp_path):
+    path = tmp_path / "map.scmap"
+    path.write_bytes(scmap_bytes(60, STRATA, DECALS, (solid(RED, 2), solid(RED, 2)))[:400])
+    with pytest.raises(ValueError):
+        read_surface(str(path))
+
+
+def test_game_files(tmp_path):
+    mapdir = tmp_path / "maps" / "Test.v0001"
+    (mapdir / "env").mkdir(parents=True)
+    (mapdir / "env" / "Own.DDS").write_bytes(b"own")
+    (tmp_path / "maps" / "other" / "env").mkdir(parents=True)
+    (tmp_path / "maps" / "other" / "env" / "shared.dds").write_bytes(b"other map")
+    archives = []
+    for name, content in (("faf.nx2", b"faf"), ("env.scd", b"fa")):
+        archives.append(str(tmp_path / name))
+        with zipfile.ZipFile(archives[-1], "w") as archive:
+            archive.writestr("env/Layers/Grass.dds", content)
+            archive.writestr(f"env/{name}.dds", content)
+    files = GameFiles(str(mapdir), archives)
+    assert files.read("/maps/test.v0001/env/own.dds") == b"own"
+    assert files.read("/maps/other/env/shared.dds") == b"other map"
+    assert files.read("/ENV/layers/grass.dds") == b"faf"
+    assert files.read("\\env\\env.scd.dds") == b"fa"
+    assert files.read("/env/missing.dds") is None
+    assert files.read("") is None
+    files.close()
+
+
+@pytest.mark.parametrize(("size", "shape"), [(16, (8, 16)), (1024, (512, 1024))])
+def test_texture_shape(size, shape):
+    assert texture_shape(np.zeros((5, 9)), size) == shape
+
+
+def test_relief_of_flat_terrain_keeps_preview():
+    preview = solid((80, 120, 160, 255), 4)
+    out = bake_relief(np.zeros((9, 9), np.float32), (0.5, 0.5, 0.0), preview, 16)
+    assert out.shape == (16, 16, 4)
+    assert (out == (80, 120, 160, 255)).all()
+
+
+def test_relief_lights_slopes_facing_the_sun():
+    # a ridge along z: the side towards +x faces the sun
+    heights = np.tile(np.array([0, 2, 4, 6, 8, 6, 4, 2, 0], np.float32), (9, 1))
+    out = bake_relief(heights, (1.0, 1.0, 0.0), solid((100, 100, 100, 255), 1), 16)
+    assert out[8, 2, 0] < out[8, 13, 0]
+
+
+class MapFolder:
+    def __init__(self, tmp_path) -> None:
+        self.dir = tmp_path / "maps" / "test"
+        (self.dir / "env").mkdir(parents=True)
+        self.files = GameFiles(str(self.dir), [])
+
+    def texture(self, name: str, pixels: np.ndarray) -> str:
+        (self.dir / "env" / name).write_bytes(rgba_dds(pixels))
+        return f"/maps/test/env/{name}"
+
+
+def unlit_surface(strata: list[Stratum], masks=None, decals=(), shader="TTerrainXP") -> Surface:
+    """Lit only by ambience 1, so the result is the albedo."""
+    masks = masks or (np.zeros((2, 2, 4), np.uint8),) * 2
+    strata = strata + [Stratum("", 4.0)] * (10 - len(strata))
+    black = (0, 0, 0)
+    return Surface(shader, 1.0, (0, 1, 0), (1, 1, 1), black, black, strata, list(decals), masks)
+
+
+FLAT = np.zeros((9, 9), np.float32)
+GRAY = (100, 100, 100, 255)
+
+
+@pytest.mark.parametrize(("shader", "half_mask"), [("TTerrainXP", 100), ("TTerrain", 177)])
+def test_bake_blends_strata_by_masks(tmp_path, shader, half_mask):
+    folder = MapFolder(tmp_path)
+    lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
+    red = Stratum(folder.texture("red.dds", solid(RED)), 4.0)
+    mask = np.zeros((2, 2, 4), np.uint8)
+    mask[:, 0, 0] = 255
+    mask[:, 1, 0] = 128
+    surface = unlit_surface([lower, red], (mask, mask), shader=shader)
+    out = bake_surface(FLAT, surface, folder.files, 16, False, solid(BLUE))
+    assert out[0, 0].tolist() == list(RED)
+    # XP maps count masks from their middle
+    assert int(out[0, 15, 0]) == pytest.approx(half_mask, abs=2)
+
+
+def test_bake_uses_fallback_for_missing_lower_stratum(tmp_path):
+    folder = MapFolder(tmp_path)
+    surface = unlit_surface([Stratum("/env/missing.dds", 4)])
+    assert (bake_surface(FLAT, surface, folder.files, 16, False, solid(BLUE)) == BLUE).all()
+
+
+def test_bake_upper_stratum_blends_by_alpha(tmp_path):
+    folder = MapFolder(tmp_path)
+    lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
+    upper = Stratum(folder.texture("upper.dds", solid((200, 200, 200, 128))), 4.0)
+    surface = unlit_surface([lower] + [Stratum("", 4.0)] * 8 + [upper])
+    out = bake_surface(FLAT, surface, folder.files, 16, False, solid(BLUE))
+    assert int(out[5, 5, 0]) == pytest.approx(150, abs=1)
+
+
+@pytest.mark.parametrize(
+    ("scale", "position", "rotation", "inside"), [
+        ((2.0, 0.0, 2.0), (2.0, 0.0, 2.0), 0.0, (slice(4, 8), slice(4, 8))),
+        # turned a quarter about its corner: its x runs towards -z
+        ((2.0, 0.0, 1.0), (4.0, 0.0, 4.0), math.pi / 2, (slice(4, 8), slice(8, 10))),
+    ],
+)
+def test_bake_albedo_decal(tmp_path, scale, position, rotation, inside):
+    folder = MapFolder(tmp_path)
+    lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
+    decal = Decal(1, [folder.texture("decal.dds", solid(RED))], scale, position, (0, rotation, 0))
+    surface = unlit_surface([lower], decals=[decal])
+    out = bake_surface(FLAT, surface, folder.files, 16, True, solid(BLUE))
+    expected = np.zeros((16, 16), bool)
+    expected[inside] = True
+    np.testing.assert_array_equal(out[:, :, 0] == 255, expected)
+    assert (bake_surface(FLAT, surface, folder.files, 16, False, solid(BLUE)) == GRAY).all()
+
+
+@pytest.mark.parametrize(("rotation", "brighter"), [(0.0, True), (math.pi, False)])
+def test_bake_normals_decal(tmp_path, rotation, brighter):
+    folder = MapFolder(tmp_path)
+    lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
+    # tilted towards +x: x in alpha, z in green, fully replacing the terrain's normal
+    normals = folder.texture("normals.dds", solid((255, 128, 0, 204)))
+    position = (4.0, 0.0, 4.0) if rotation == 0 else (6.0, 0.0, 6.0)
+    decal = Decal(2, [normals], (2.0, 0.0, 2.0), position, (0, rotation, 0))
+    surface = unlit_surface([lower], decals=[decal])._replace(
+        sun_direction=(1, 1, 0), sun_ambience=(0, 0, 0), sun_color=(1, 1, 1),
+    )
+    out = bake_surface(FLAT, surface, folder.files, 16, True, solid(BLUE))
+    outside, inside = out[0, 0, 0], out[10, 10, 0]
+    assert int(outside) == pytest.approx(100 * 0.5 ** 0.5, abs=1)
+    assert (inside > outside) == brighter
+
+
+def test_bake_can_be_cancelled(tmp_path):
+    folder = MapFolder(tmp_path)
+    surface = unlit_surface([])
+    assert bake_surface(FLAT, surface, folder.files, 16, False, solid(BLUE), lambda: True) is None
+
+
+class FakeSource:
+    def __init__(self, textures: bool = True) -> None:
+        self.textures_available = textures
+        self.preview = QImage(4, 4, QImage.Format.Format_RGBA8888)
+        self.preview.fill(QColor("green"))
+        self.baked: list[tuple[Detail, int]] = []
+        self.error: Exception | None = None
+
+    def bake(self, detail, size, cancelled):
+        self.baked.append((detail, size))
+        if self.error is not None:
+            raise self.error
+        return solid((int(detail), 0, 0, 255), 8)
+
+    def image(self, array):
+        return QImage(array.tobytes(), 8, 8, QImage.Format.Format_RGBA8888).copy()
+
+
+@pytest.fixture
+def shown():
+    return []
+
+
+def test_detail_options_bake_and_show(application, qtbot, shown):
+    source = FakeSource()
+    options = DetailOptions(source, shown.append, Detail.TEXTURES, 4096)
+    assert options.baking
+    qtbot.waitUntil(lambda: not options.baking)
+    assert source.baked == [(Detail.TEXTURES, 4096)]
+    assert shown[-1].pixelColor(0, 0).red() == Detail.TEXTURES
+    assert options.gameLighting
+    options.textureSize = 1024
+    qtbot.waitUntil(lambda: not options.baking)
+    assert source.baked[-1] == (Detail.TEXTURES, 1024)
+    options.detail = Detail.PREVIEW
+    assert not options.baking
+    assert shown[-1] is source.preview
+    assert not options.gameLighting
+    assert len(source.baked) == 2
+
+
+def test_detail_options_without_game_files(application, shown):
+    options = DetailOptions(FakeSource(textures=False), shown.append, Detail.DECALS, 123)
+    assert options.detail == Detail.RELIEF
+    assert options.textureSize == 2048
+    assert [entry["enabled"] for entry in options.details] == [True, True, False, False]
+    options.detail = Detail.TEXTURES
+    assert options.detail == Detail.RELIEF
+    options.cancel()
+
+
+def test_detail_options_failed_bake_reverts(application, qtbot, shown, caplog):
+    source = FakeSource()
+    source.error = ValueError("broken")
+    options = DetailOptions(source, shown.append, Detail.PREVIEW, 2048)
+    options.detail = Detail.RELIEF
+    qtbot.waitUntil(lambda: not options.baking)
+    assert options.detail == Detail.PREVIEW
+    assert not shown
+    assert "broken" in caplog.text
+
+
+def test_markers_only_preview_is_transparent(application, tmp_path):
+    preview = rgba_dds(solid(RED, 4))
+    header = bytearray(30)
+    struct.pack_into("<ff", header, 16, 256.0, 256.0)
+    (tmp_path / "map.scmap").write_bytes(bytes(header) + struct.pack("<i", len(preview)) + preview)
+    image = create_large_preview(str(tmp_path), scale=2, markers_only=True).toImage()
+    assert (image.width(), image.height()) == (8, 8)
+    assert image.pixelColor(3, 3).alpha() == 0
