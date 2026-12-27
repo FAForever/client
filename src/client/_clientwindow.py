@@ -77,8 +77,11 @@ from src.players.players_model import PlayersTableModel
 from src.players.players_widget import PlayersWidget
 from src.power import PowerTools
 from src.protocol.lobbyprotocol import AuthenticationFailedCommand
+from src.protocol.lobbyprotocol import FailedMessageCommand
+from src.protocol.lobbyprotocol import GameHostFailedCommand
 from src.protocol.lobbyprotocol import GameJoinFailedCommand
 from src.protocol.lobbyprotocol import GameLaunchCommand
+from src.protocol.lobbyprotocol import GameRestoreFailedCommand
 from src.protocol.lobbyprotocol import InvalidCommand
 from src.protocol.lobbyprotocol import MatchFoundCommand
 from src.protocol.lobbyprotocol import NoticeCommand
@@ -291,6 +294,9 @@ class ClientWindow(FormClass, BaseClass):
         self.lobby_dispatch["search_info"] = self.handle_search_info
         self.lobby_dispatch["search_violation"] = self.handle_search_violation
         self.lobby_dispatch["game_join_failed"] = self.handle_game_join_failed  # type: ignore
+        self.lobby_dispatch["game_host_failed"] = self.handle_game_host_failed  # type: ignore
+        self.lobby_dispatch["game_restore_failed"] = self.handle_game_restore_failed  # type: ignore
+        self.lobby_dispatch["failed_message"] = self.handle_failed_message  # type: ignore
         self.lobby_info.social.connect(self.handle_social)
 
         # Process used to run Forged Alliance (managed in module fa)
@@ -1583,32 +1589,34 @@ class ClientWindow(FormClass, BaseClass):
         mod: str,
         visibility: str,
         mapname: str,
-        password: str,
+        password: str | None,
         enforce_rating_range: bool = False,
         rating_min: float | None = None,
         rating_max: float | None = None,
     ) -> None:
-        msg: dict[str, str | bool | float] = {
+        password = password or None
+        msg: dict[str, str | bool | int | None] = {
             "command": "game_host",
             "title": title,
             "mod": mod,
             "visibility": visibility,
             "mapname": mapname,
             "password": password,
+            "enforce_rating_range": enforce_rating_range,
+            "access": "public" if password is None else "password",
         }
         if enforce_rating_range:
             if rating_min is not None:
-                msg.update(rating_min=rating_min)
+                msg.update(rating_min=int(rating_min))
             if rating_max is not None:
-                msg.update(rating_max=rating_max)
+                msg.update(rating_max=int(rating_max))
 
         self.lobby_connection.send(msg)
 
     def join_game(self, uid: int, password: str | None = None) -> None:
-        msg = {
+        msg: dict[str, str | int] = {
             'command': 'game_join',
             'uid': uid,
-            'gameport': 0,
         }
         if password:
             msg['password'] = password
@@ -1622,9 +1630,9 @@ class ClientWindow(FormClass, BaseClass):
 
         assert self.me.player is not None
         arguments: list[str] = []
+        rating_type = message.get("rating_type", RatingType.GLOBAL.value)
         if message["game_type"] == GameType.MATCHMAKER.value:
             self.launching_ladder.emit(message)
-            rating_type = message.get("rating_type", RatingType.GLOBAL.value)
             queue_name = MatchmakerQueueType.from_rating_type(rating_type)
             factionSubset = config.Settings.get_list(
                 f"play/{queue_name}Factions",
@@ -1675,7 +1683,7 @@ class ClientWindow(FormClass, BaseClass):
             lobby_mode = LobbyInitMode.NORMAL
 
         arguments.append('/numgames')
-        arguments.append(str(message["args"][1]))
+        arguments.append(str(self.me.player.game_count(rating_type)))
 
         if self.me.player.clan is not None:
             arguments.append('/clan')
@@ -1869,6 +1877,8 @@ class ClientWindow(FormClass, BaseClass):
             "game_not_ready": "The game you are trying to join is not ready.",
             "host_left_game": "The host has left the game.",
             "bad_password": "Bad password (it's case sensitive).",
+            "not_eligible": "Your rating is outside of the game's rating range.",
+            "player_not_ready": "You are already in another game or matchmaker queue.",
         }
         pretty_reason = pretty_reasons.get(message["reason"], message["reason"])
         QtWidgets.QMessageBox.critical(
@@ -1876,6 +1886,23 @@ class ClientWindow(FormClass, BaseClass):
             "Game join failed",
             f"Failed to join game {message['uid']}: {pretty_reason}",
         )
+
+    def handle_game_host_failed(self, message: GameHostFailedCommand) -> None:
+        pretty_reasons = {
+            "title_empty": "Game title is empty.",
+            "title_not_ascii": "Game title must contain only ASCII characters.",
+            "unknown_featured_mod": "Unknown featured mod.",
+            "player_not_ready": "You are already in another game or matchmaker queue.",
+        }
+        pretty_reason = pretty_reasons.get(message["reason"], message["reason"])
+        QtWidgets.QMessageBox.critical(
+            self,
+            "Game host failed",
+            f"Failed to host game: {pretty_reason}",
+        )
+
+    def handle_game_restore_failed(self, message: GameRestoreFailedCommand) -> None:
+        logger.warning("Failed to restore game session %s: %s", message["uid"], message["reason"])
 
     def on_ice_poll_started(self) -> None:
         self.labelStatusBarInfo.setText("Getting ICE Servers...")
@@ -1888,3 +1915,13 @@ class ClientWindow(FormClass, BaseClass):
     def on_game_launch_finished(self) -> None:
         self.labelStatusBarInfo.setText("")
         self.labelStatusBarInfo.hide()
+
+    def handle_failed_message(self, message: FailedMessageCommand) -> None:
+        logger.error("Server rejected message: %s", message)
+        if message["message_key"] != "message.invalid" or not message["request_id"]:
+            return
+        QtWidgets.QMessageBox.warning(
+            self,
+            "Server rejected command",
+            "\n".join((message["message"], *message["errors"])),
+        )
