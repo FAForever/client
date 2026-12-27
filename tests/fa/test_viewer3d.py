@@ -11,6 +11,7 @@ from src.fa.maps_.viewer3d import AXES_SETTING
 from src.fa.maps_.viewer3d import FROM_WATER_SETTING
 from src.fa.maps_.viewer3d import GRID_STEP_SETTING
 from src.fa.maps_.viewer3d import HEIGHT_SCALE_SETTING
+from src.fa.maps_.viewer3d import MAX_LATTICE_LEVELS
 from src.fa.maps_.viewer3d import PROPS_SETTING
 from src.fa.maps_.viewer3d import WRECKS_SETTING
 from src.fa.maps_.viewer3d import MapViewer3D
@@ -189,6 +190,12 @@ def test_lattice_covers_water():
 def test_lattice_on_flat_map():
     result = lattice(Terrain(np.full((17, 17), 7, np.float32), None, (0, 1, 0)), 1)
     assert result.top > result.bottom
+
+
+def test_lattice_levels_are_bounded():
+    heights = np.array([[0, 0], [0, 65535]], np.float32)
+    result = lattice(Terrain(heights, None, (0, 1, 0)), 1)
+    assert np.unique(result.segments[:, :, 1]).size <= MAX_LATTICE_LEVELS + 1
 
 
 @pytest.fixture

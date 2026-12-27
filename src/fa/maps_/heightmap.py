@@ -1,3 +1,4 @@
+import math
 import os
 import struct
 from typing import BinaryIO
@@ -45,6 +46,8 @@ def read_terrain(scmap: str) -> Terrain:
         water_elevation, = struct.unpack_from("<f", data, pos + 1)
     except (ValueError, IndexError, struct.error) as e:
         raise ValueError(f"Invalid terrain settings in {scmap!r}") from e
+    if has_water and not math.isfinite(water_elevation):
+        raise ValueError(f"Invalid water elevation in {scmap!r}")
     sun_x, sun_y, sun_z = lighting[1:4]
     return Terrain(heights, water_elevation if has_water else None, (sun_x, sun_y, sun_z))
 
@@ -55,7 +58,8 @@ def _read_heights(file: BinaryIO) -> tuple[np.ndarray, int]:
     file.seek(dds_size, os.SEEK_CUR)
     version, width, height, scale = struct.unpack("<iiif", file.read(16))
     size = (width + 1) * (height + 1) * 2
-    if width <= 0 or height <= 0 or size > os.fstat(file.fileno()).st_size - file.tell():
+    remaining = os.fstat(file.fileno()).st_size - file.tell()
+    if width <= 0 or height <= 0 or size > remaining or not 0 < scale <= 1:
         raise ValueError(f"Invalid heightmap in {file.name!r}")
     data = file.read(size)
     heights = np.frombuffer(data, "<u2").reshape(height + 1, width + 1) * np.float32(scale)

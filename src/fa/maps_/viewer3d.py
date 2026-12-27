@@ -46,6 +46,7 @@ PROP_FACE_SHADES = (1.0, 0.8, 0.65, 0.85)
 LATTICE_COLUMNS = 12
 GRID_STEPS = (5, 10, 20, 25, 50, 100, 200)
 MAX_LATTICE_COLUMNS = 24
+MAX_LATTICE_LEVELS = 256
 MAX_AXIS_LABELS = 12
 
 
@@ -266,6 +267,8 @@ def lattice(
         low, high = min(low, terrain.water_elevation), max(high, terrain.water_elevation)
     if height_step is None:
         height_step = tick_step(max(width, length) / height_scale, LATTICE_COLUMNS)
+    if high - low > height_step * MAX_LATTICE_LEVELS:
+        height_step = tick_step(high - low, MAX_LATTICE_LEVELS)
     distance_step = height_step * height_scale
     relative_bottom = math.floor((low - origin) / height_step) * height_step
     relative_top = max(

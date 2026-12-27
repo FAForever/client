@@ -60,6 +60,12 @@ def test_read_heightmap_oversized_header(tmp_path, size):
         read_heightmap(str(path))
 
 
+@pytest.mark.parametrize("scale", [0.0, 2.0, float("inf"), float("nan")])
+def test_read_heightmap_implausible_scale(tmp_path, scale):
+    with pytest.raises(ValueError):
+        read_heightmap(write_scmap(tmp_path / "map.scmap", np.zeros((5, 5)), scale=scale))
+
+
 def test_read_terrain(tmp_path):
     settings = terrain_settings((0.6, 0.8, 0.0), 17.5)
     terrain = read_terrain(write_scmap(tmp_path / "map.scmap", np.zeros((5, 5)), settings=settings))
@@ -82,6 +88,12 @@ def test_read_terrain_old_version(tmp_path):
 
 def test_read_terrain_truncated_settings(tmp_path):
     settings = terrain_settings((0.0, 1.0, 0.0), 10)[:100]
+    with pytest.raises(ValueError):
+        read_terrain(write_scmap(tmp_path / "map.scmap", np.zeros((5, 5)), settings=settings))
+
+
+def test_read_terrain_infinite_water(tmp_path):
+    settings = terrain_settings((0.0, 1.0, 0.0), float("inf"))
     with pytest.raises(ValueError):
         read_terrain(write_scmap(tmp_path / "map.scmap", np.zeros((5, 5)), settings=settings))
 
