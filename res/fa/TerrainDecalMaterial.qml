@@ -9,7 +9,7 @@ CustomMaterial {
 
     shadingMode: CustomMaterial.Unshaded
     cullMode: Material.NoCulling
-    sourceBlend: CustomMaterial.SrcAlpha
+    sourceBlend: CustomMaterial.One
     destinationBlend: CustomMaterial.OneMinusSrcAlpha
     vertexShader: "terrain_decal.vert"
     fragmentShader: "terrain_decal.frag"

@@ -24,5 +24,6 @@ void MAIN()
         color = mix(color, surfaceColor, clamp(depth, colorLerp.x, colorLerp.y));
         color = mix(color, skyColor, skyAmount);
     }
-    FRAGCOLOR = vec4(clamp(color, 0.0, 1.0), decal.a * strength);
+    float alpha = decal.a * strength;
+    FRAGCOLOR = vec4(clamp(color, 0.0, 1.0) * alpha, alpha);
 }
