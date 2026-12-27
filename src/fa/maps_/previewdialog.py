@@ -117,7 +117,9 @@ class MapPreviewDialog(QDialog):
         self.on_coordinates_toggled(self.coordinates_checkbox.isChecked(), save=False)
 
     def update_preview(self) -> None:
-        self.preview_label.setPixmap(self._render(hillshade=self.hillshade_checkbox.isChecked()))
+        terrain = self.load_terrain() if self.hillshade_checkbox.isChecked() else None
+        relief = terrain.heights if terrain is not None else None
+        self.preview_label.setPixmap(self._render(relief=relief))
 
     def on_hillshade_toggled(self, checked: bool) -> None:
         config.Settings.set(HILLSHADE_SETTING, checked)
@@ -196,7 +198,7 @@ class MapPreviewDialog(QDialog):
             return None
         if self._scmap is None or (terrain := self.load_terrain()) is None:
             return "Could not read this map's terrain."
-        texture = self._render(hillshade=False).toImage()
+        texture = self._render().toImage()
         props = read_map_props(self._scmap)
         viewer = MapViewer3D(terrain, texture, transient_parent, props, self.load_wrecks())
         if not viewer.loaded():

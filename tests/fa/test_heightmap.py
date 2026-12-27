@@ -6,7 +6,6 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QImage
 
 from src.fa.maps_.heightmap import DEFAULT_SUN_DIRECTION
-from src.fa.maps_.heightmap import read_heightmap
 from src.fa.maps_.heightmap import read_terrain
 from src.fa.maps_.preview import add_hillshade
 
@@ -39,7 +38,7 @@ def terrain_settings(sun: tuple[float, float, float], water: float | None) -> by
 
 def test_read_heightmap(tmp_path):
     raw = np.arange(15, dtype=np.uint16).reshape(3, 5) * 128
-    heights = read_heightmap(write_scmap(tmp_path / "map.scmap", raw))
+    heights = read_terrain(write_scmap(tmp_path / "map.scmap", raw, version=53)).heights
     assert heights.dtype == np.float32
     np.testing.assert_array_equal(heights, np.arange(15).reshape(3, 5))
 
@@ -49,7 +48,7 @@ def test_read_heightmap_truncated(tmp_path):
     with open(path, "r+b") as file:
         file.truncate(60)
     with pytest.raises(ValueError):
-        read_heightmap(path)
+        read_terrain(path)
 
 
 @pytest.mark.parametrize("size", [32767, 2**31 - 1])
@@ -57,13 +56,13 @@ def test_read_heightmap_oversized_header(tmp_path, size):
     path = tmp_path / "map.scmap"
     path.write_bytes(bytes(30) + struct.pack("<iiiif", 0, 56, size, size, 1.0) + bytes(32))
     with pytest.raises(ValueError):
-        read_heightmap(str(path))
+        read_terrain(str(path))
 
 
 @pytest.mark.parametrize("scale", [0.0, 2.0, float("inf"), float("nan")])
 def test_read_heightmap_implausible_scale(tmp_path, scale):
     with pytest.raises(ValueError):
-        read_heightmap(write_scmap(tmp_path / "map.scmap", np.zeros((5, 5)), scale=scale))
+        read_terrain(write_scmap(tmp_path / "map.scmap", np.zeros((5, 5)), scale=scale))
 
 
 def test_read_terrain(tmp_path):

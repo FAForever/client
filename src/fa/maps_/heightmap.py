@@ -18,13 +18,6 @@ class Terrain(NamedTuple):
     sun_direction: tuple[float, float, float]
 
 
-def read_heightmap(scmap: str) -> np.ndarray:
-    """Return terrain heights in game units, shape (height + 1, width + 1)."""
-    with open(scmap, "rb") as file:
-        heights, _ = _read_heights(file)
-    return heights
-
-
 def read_terrain(scmap: str) -> Terrain:
     with open(scmap, "rb") as file:
         heights, version = _read_heights(file)

@@ -11,7 +11,6 @@ from PyQt6.QtGui import QScreen
 lazy import numpy as np
 
 from src.fa.maps_._preview import add_markers
-from src.fa.maps_.heightmap import read_heightmap
 from src.fa.maps_.map_utils import get_dds_file
 from src.fa.maps_.map_utils import get_scmap_file
 from src.fa.maps_.mapdata import MapData
@@ -72,7 +71,7 @@ def create_large_preview(
         armies: dict[str, dict[str, str | float]] | None = None,
         *,
         scale: int = 1,
-        hillshade: bool = False,
+        relief: np.ndarray | None = None,
 ) -> QPixmap:
     scmap = get_scmap_file(mapdir)
     assert scmap is not None
@@ -87,10 +86,10 @@ def create_large_preview(
     except Exception as e:
         logger.warning("Could not extract map data %s", e)
         return QPixmap()
-    if hillshade:
+    if relief is not None:
         try:
-            add_hillshade(mapdata.image, read_heightmap(scmap))
-        except (OSError, ValueError, struct.error) as e:
+            add_hillshade(mapdata.image, relief)
+        except ValueError as e:
             logger.warning("Could not add hillshade to map preview: %s", e)
     add_markers(mapdir, mapdata, armies, scale=scale)
     return QPixmap(mapdata.image)
@@ -101,10 +100,10 @@ def create_largest_preview(
         mapdir: str,
         armies: dict | None = None,
         *,
-        hillshade: bool = False,
+        relief: np.ndarray | None = None,
 ) -> QPixmap:
     scale = largest_preview_scale(screen)
-    return create_large_preview(mapdir, armies=armies, scale=scale, hillshade=hillshade)
+    return create_large_preview(mapdir, armies=armies, scale=scale, relief=relief)
 
 
 def largest_preview_scale(screen: QScreen | None) -> int:

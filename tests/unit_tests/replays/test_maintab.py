@@ -1,3 +1,5 @@
+import numpy as np
+
 from src.replays.replaydetails.tabs import maintab
 from src.replays.replaydetails.tabs.maintab import ReplayInfoTab
 
@@ -18,5 +20,7 @@ def test_map_preview_renders_clicked_replay(application, mocker, tmp_path):
     render = show_map_preview.call_args.args[0]
 
     tab.replay = replay(mocker, "loaded_later")
-    render(hillshade=True)
+    relief = np.zeros((2, 2), np.float32)
+    render(relief=relief)
     assert create_large_preview.call_args.args[0] == str(tmp_path / "clicked")
+    assert create_large_preview.call_args.kwargs["relief"] is relief

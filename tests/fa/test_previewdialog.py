@@ -1,3 +1,6 @@
+import struct
+from functools import partial
+
 import numpy as np
 import pytest
 from PyQt6.QtCore import QPointF
@@ -6,7 +9,9 @@ from PyQt6.QtWidgets import QApplication
 from PyQt6.QtWidgets import QWidget
 
 from src import config
+from src.fa.maps_ import heightmap
 from src.fa.maps_.heightmap import Terrain
+from src.fa.maps_.preview import create_large_preview
 from src.fa.maps_.previewdialog import COORDINATES_SETTING
 from src.fa.maps_.previewdialog import FROM_WATER_SETTING
 from src.fa.maps_.previewdialog import HILLSHADE_SETTING
@@ -20,18 +25,37 @@ def hillshade_enabled(key, default=None, type=str):
     return True if key == HILLSHADE_SETTING else default
 
 
-def test_hillshade_checkbox_rerenders_and_persists(application, mocker):
+TERRAIN = Terrain(np.zeros((5, 5), np.float32), None, (0, 1, 0))
+
+
+def test_hillshade_checkbox_rerenders_and_persists(application, mocker, tmp_path):
     mocker.patch.object(config.Settings, "get", side_effect=hillshade_enabled)
     set_setting = mocker.patch.object(config.Settings, "set")
+    mocker.patch("src.fa.maps_.previewdialog.read_terrain", return_value=TERRAIN)
+    (tmp_path / "map.scmap").touch()
     render = mocker.Mock(return_value=QPixmap(8, 8))
 
-    dialog = MapPreviewDialog(render, None)
+    dialog = MapPreviewDialog(render, str(tmp_path))
     assert dialog.hillshade_checkbox.isChecked()
-    render.assert_called_once_with(hillshade=True)
+    render.assert_called_once()
+    assert render.call_args.kwargs["relief"] is TERRAIN.heights
 
     dialog.hillshade_checkbox.setChecked(False)
-    render.assert_called_with(hillshade=False)
+    assert render.call_args.kwargs["relief"] is None
     set_setting.assert_called_once_with(HILLSHADE_SETTING, False)
+
+
+def test_terrain_is_read_once(application, mocker, tmp_path):
+    mocker.patch.object(config.Settings, "get", side_effect=hillshade_enabled)
+    mocker.patch.object(config.Settings, "set")
+    (tmp_path / "map.scmap").write_bytes(
+        bytes(30) + struct.pack("<iiiif", 0, 53, 4, 4, 1 / 128) + bytes(25 * 2),
+    )
+    read_heights = mocker.spy(heightmap, "_read_heights")
+    dialog = MapPreviewDialog(partial(create_large_preview, str(tmp_path)), str(tmp_path))
+    dialog.hillshade_checkbox.setChecked(False)
+    dialog.hillshade_checkbox.setChecked(True)
+    read_heights.assert_called_once()
 
 
 def test_3d_view_button_needs_scmap(application, mocker, tmp_path):

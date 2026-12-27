@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import QLabel
 from PyQt6.QtWidgets import QPushButton
 from PyQt6.QtWidgets import QTextBrowser
 from PyQt6.QtWidgets import QWidget
+lazy import numpy as np
 
 from src import util
 from src.fa.maps import downloadMap
@@ -164,7 +165,12 @@ class ReplayInfoTab(QWidget):
         self.map_obtained.emit(self.replay)
 
 
-def replay_map_preview(replay: ReplayParser, *, scale: int = 1, hillshade: bool = False) -> QPixmap:
+def replay_map_preview(
+        replay: ReplayParser,
+        *,
+        scale: int = 1,
+        relief: np.ndarray | None = None,
+) -> QPixmap:
     nomap = QPixmap(os.path.join(util.COMMON_DIR, "games", "unknown_map.png"))
     folder_path = folderForMap(replay.map_folder_name())
     if folder_path is None or not os.path.exists(folder_path):
@@ -176,4 +182,4 @@ def replay_map_preview(replay: ReplayParser, *, scale: int = 1, hillshade: bool 
     }
     for army in armies.values():
         army["hexcolor"] = army_color(army)
-    return create_large_preview(folder_path, armies, scale=scale, hillshade=hillshade)
+    return create_large_preview(folder_path, armies, scale=scale, relief=relief)
