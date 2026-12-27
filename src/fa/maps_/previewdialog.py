@@ -66,6 +66,7 @@ class MapPreviewDialog(QDialog):
         self._scmap = get_scmap_file(mapdir) if mapdir else None
         self._savefile = get_save_file(mapdir) if mapdir else None
         self._terrain: Terrain | None = None
+        self._terrain_read = False
         self._viewer: MapViewer3D | None = None
         self.setWindowTitle("Map Preview")
         layout = QVBoxLayout()
@@ -126,7 +127,8 @@ class MapPreviewDialog(QDialog):
         self.update_preview()
 
     def load_terrain(self) -> Terrain | None:
-        if self._terrain is None and self._scmap is not None:
+        if not self._terrain_read and self._scmap is not None:
+            self._terrain_read = True
             try:
                 self._terrain = read_terrain(self._scmap)
             except (OSError, ValueError, struct.error) as e:

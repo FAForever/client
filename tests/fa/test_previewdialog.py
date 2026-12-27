@@ -45,16 +45,18 @@ def test_hillshade_checkbox_rerenders_and_persists(application, mocker, tmp_path
     set_setting.assert_called_once_with(HILLSHADE_SETTING, False)
 
 
-def test_terrain_is_read_once(application, mocker, tmp_path):
+@pytest.mark.parametrize("size", [4, 0], ids=["valid", "malformed"])
+def test_terrain_is_read_once(application, mocker, tmp_path, size):
     mocker.patch.object(config.Settings, "get", side_effect=hillshade_enabled)
     mocker.patch.object(config.Settings, "set")
     (tmp_path / "map.scmap").write_bytes(
-        bytes(30) + struct.pack("<iiiif", 0, 53, 4, 4, 1 / 128) + bytes(25 * 2),
+        bytes(30) + struct.pack("<iiiif", 0, 53, size, size, 1 / 128) + bytes(25 * 2),
     )
     read_heights = mocker.spy(heightmap, "_read_heights")
     dialog = MapPreviewDialog(partial(create_large_preview, str(tmp_path)), str(tmp_path))
     dialog.hillshade_checkbox.setChecked(False)
     dialog.hillshade_checkbox.setChecked(True)
+    dialog.coordinates_checkbox.toggle()
     read_heights.assert_called_once()
 
 
