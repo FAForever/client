@@ -99,6 +99,29 @@ def test_position_accepts_lua_numerals(tmp_path):
     ]
 
 
+def test_wrecks_with_infinite_coordinates_are_skipped(tmp_path):
+    savefile = tmp_path / "map_save.lua"
+    savefile.write_text("""
+        ['Wreckage'] = GROUP {
+            Units = {
+                ['UNIT_1'] = {
+                    type = 'uel0202',
+                    Position = { 1e999, 1, 2 },
+                },
+                ['UNIT_2'] = {
+                    type = 'uel0202',
+                    Position = { 4, 1, -1e999 },
+                },
+                ['UNIT_3'] = {
+                    type = 'uel0202',
+                    Position = { 4, 1e999, 2 },
+                },
+            },
+        },
+    """)
+    assert read_map_wrecks(str(savefile)) == [Wreck("uel0202", 4.0, 2.0, optional=True)]
+
+
 def test_position_matches_in_linear_time():
     line = "Position = { " + "1" * 20_000 + "x, 2, 3 }"
     start = time.perf_counter()

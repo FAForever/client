@@ -1,3 +1,4 @@
+import math
 import re
 from typing import NamedTuple
 
@@ -33,7 +34,9 @@ def read_map_wrecks(savefile: str) -> list[Wreck]:
             elif match := TYPE_LINE.search(line):
                 blueprint = match[1].lower()
             elif (match := POSITION_LINE.search(line)) and blueprint is not None:
-                wrecks.append(Wreck(blueprint, float(match[1]), float(match[3]), optional))
+                x, z = float(match[1]), float(match[3])
+                if math.isfinite(x) and math.isfinite(z):
+                    wrecks.append(Wreck(blueprint, x, z, optional))
                 blueprint = None
             depth += line.count("{") - line.count("}")
             if group_depth is not None and depth <= group_depth:
