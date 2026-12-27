@@ -25,6 +25,7 @@ from src.fa.maps_.gamefiles import GameFiles
 from src.fa.maps_.gamefiles import game_archives
 from src.fa.maps_.heightmap import Terrain
 from src.fa.maps_.preview import load_map_data
+from src.fa.maps_.scmap import STRATA
 from src.fa.maps_.scmap import Surface
 from src.fa.maps_.scmap import read_surface
 from src.fa.maps_.surfacebake import DecalBake
@@ -84,9 +85,11 @@ def texture_bytes(array: np.ndarray) -> TextureBytes:
 
 
 class ArrayTexture(QQuick3DTextureData):
-    def __init__(self, texture: TextureBytes) -> None:
+    def __init__(self) -> None:
         super().__init__()
         self.setFormat(QQuick3DTextureData.Format.RGBA8)
+
+    def set(self, texture: TextureBytes) -> None:
         self.setSize(QSize(texture.width, texture.height))
         self.setHasTransparency(texture.transparent)
         self.setTextureData(texture.data)
@@ -137,6 +140,10 @@ def gpu_decals(bake: DecalBake) -> GpuDecals:
     )
 
 
+def _empty_texture() -> TextureBytes:
+    return texture_bytes(np.zeros((1, 1, 4), np.uint8))
+
+
 def _empty_base() -> GpuBase:
     empty = np.zeros((1, 1, 4), np.uint8)
     black, white = (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
@@ -150,38 +157,61 @@ def _empty_base() -> GpuBase:
 
 
 class GpuLayers(QObject):
-    """Textures and values of the terrain material blending strata on the GPU."""
+    """
+    Textures and values of the terrain material blending strata on the GPU. The same
+    objects stay for the view's life, only their contents change: a new one might get a
+    deleted one's address and be taken by Qt Quick 3D for it, as seen on Windows.
+    """
 
+    changed = pyqtSignal()
     decalsChanged = pyqtSignal()
 
-    def __init__(self, base: GpuBase | None, parent: QObject | None = None) -> None:
+    def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        base = base or _empty_base()
-        self._base = base
-        self._strata = [ArrayTexture(texture) for texture in base.strata]
-        self._masks = [ArrayTexture(mask) for mask in base.masks]
-        self._geometry = TerrainGeometry(base.mesh)
-        self._normals = ArrayTexture(base.normals)
-        self._ramp = ArrayTexture(base.ramp or texture_bytes(np.zeros((1, 1, 4), np.uint8)))
-        self._decal_atlas = ArrayTexture(texture_bytes(np.zeros((1, 1, 4), np.uint8)))
+        self._strata = [ArrayTexture() for _ in range(STRATA)]
+        self._masks = [ArrayTexture(), ArrayTexture()]
+        empty = _empty_base()
+        self._geometry = TerrainGeometry(empty.mesh)
+        self._normals = ArrayTexture()
+        self._ramp = ArrayTexture()
+        self._decal_atlas = ArrayTexture()
         self._decal_geometry = DecalGeometry()
         self._has_decals = False
-        self._replaced: list[QObject] = []
+        self.set_base(empty)
+
+    def set_base(self, base: GpuBase | None) -> None:
+        """Shows base, without decals until they are added, or nothing for None."""
+        base = base or _empty_base()
+        self._base = base
+        for texture, data in zip(self._strata, base.strata):
+            texture.set(data)
+        for texture, data in zip(self._masks, base.masks):
+            texture.set(data)
+        self._geometry.set_mesh(base.mesh)
+        self._normals.set(base.normals)
+        empty = _empty_texture()
+        self._ramp.set(base.ramp or empty)
+        self._decal_atlas.set(empty)
+        self._decal_geometry.set_mesh(
+            mesh_bytes(np.zeros((0, DECAL_VERTEX_FLOATS), np.float32), np.zeros(0, np.uint32)),
+        )
+        self._has_decals = False
+        self.changed.emit()
+        self.decalsChanged.emit()
 
     def add_decals(self, decals: GpuDecals) -> None:
-        self._replaced += [self._normals, self._decal_atlas, self._decal_geometry]
-        self._normals = ArrayTexture(decals.normals)
+        self._normals.set(decals.normals)
         if decals.atlas is not None and decals.mesh is not None:
-            self._decal_atlas = ArrayTexture(decals.atlas)
-            self._decal_geometry = DecalGeometry(decals.mesh)
+            self._decal_atlas.set(decals.atlas)
+            self._decal_geometry.set_mesh(decals.mesh)
             self._has_decals = True
-        self.decalsChanged.emit()
+            self.decalsChanged.emit()
 
     @pyqtProperty(list, constant=True)
     def strata(self) -> list[QQuick3DTextureData]:
         return self._strata
 
-    @pyqtProperty(list, constant=True)
+    @pyqtProperty(list, notify=changed)
     def scales(self) -> list[float]:
         return list(self._base.scales)
 
@@ -197,15 +227,15 @@ class GpuLayers(QObject):
     def hasDecals(self) -> bool:
         return self._has_decals
 
-    @pyqtProperty(QQuick3DGeometry, notify=decalsChanged)
+    @pyqtProperty(QQuick3DGeometry, constant=True)
     def decalGeometry(self) -> QQuick3DGeometry:
         return self._decal_geometry
 
-    @pyqtProperty(QQuick3DTextureData, notify=decalsChanged)
+    @pyqtProperty(QQuick3DTextureData, constant=True)
     def decalAtlas(self) -> QQuick3DTextureData:
         return self._decal_atlas
 
-    @pyqtProperty(QQuick3DTextureData, notify=decalsChanged)
+    @pyqtProperty(QQuick3DTextureData, constant=True)
     def normals(self) -> QQuick3DTextureData:
         return self._normals
 
@@ -213,50 +243,50 @@ class GpuLayers(QObject):
     def ramp(self) -> QQuick3DTextureData:
         return self._ramp
 
-    @pyqtProperty(QVector2D, constant=True)
+    @pyqtProperty(QVector2D, notify=changed)
     def mapSize(self) -> QVector2D:
         return QVector2D(*self._base.map_size)
 
-    @pyqtProperty(bool, constant=True)
+    @pyqtProperty(bool, notify=changed)
     def hasWater(self) -> bool:
         return self._base.ramp is not None
 
-    @pyqtProperty(QVector3D, constant=True)
+    @pyqtProperty(QVector3D, notify=changed)
     def surfaceColor(self) -> QVector3D:
         water = self._base.surface.water
         return QVector3D(*water.surface_color) if water is not None else QVector3D()
 
-    @pyqtProperty(QVector2D, constant=True)
+    @pyqtProperty(QVector2D, notify=changed)
     def colorLerp(self) -> QVector2D:
         water = self._base.surface.water
         return QVector2D(*water.color_lerp) if water is not None else QVector2D()
 
-    @pyqtProperty(QVector3D, constant=True)
+    @pyqtProperty(QVector3D, notify=changed)
     def skyColor(self) -> QVector3D:
         return QVector3D(*self._base.sky) / 255
 
-    @pyqtProperty(float, constant=True)
+    @pyqtProperty(float, notify=changed)
     def skyAmount(self) -> float:
         water = self._base.surface.water
         return sky_amount(water) if water is not None else 0.0
 
-    @pyqtProperty(float, constant=True)
+    @pyqtProperty(float, notify=changed)
     def lightingMultiplier(self) -> float:
         return self._base.surface.lighting_multiplier
 
-    @pyqtProperty(QVector3D, constant=True)
+    @pyqtProperty(QVector3D, notify=changed)
     def sunDirection(self) -> QVector3D:
         return QVector3D(*self._base.surface.sun_direction).normalized()
 
-    @pyqtProperty(QVector3D, constant=True)
+    @pyqtProperty(QVector3D, notify=changed)
     def sunColor(self) -> QVector3D:
         return QVector3D(*self._base.surface.sun_color)
 
-    @pyqtProperty(QVector3D, constant=True)
+    @pyqtProperty(QVector3D, notify=changed)
     def sunAmbience(self) -> QVector3D:
         return QVector3D(*self._base.surface.sun_ambience)
 
-    @pyqtProperty(QVector3D, constant=True)
+    @pyqtProperty(QVector3D, notify=changed)
     def shadowColor(self) -> QVector3D:
         return QVector3D(*self._base.surface.shadow_color)
 
@@ -352,13 +382,10 @@ class DetailOptions(QObject):
         detail: int,
         texture_size: int,
         parent: QObject | None = None,
-        *,
-        retire: Callable[[QObject], None] = QObject.deleteLater,
     ) -> None:
         super().__init__(parent)
         self._source = source
         self._show = show
-        self._retire = retire
         self._shown = Detail.PREVIEW
         self._detail = Detail(detail) if detail in Detail else Detail.PREVIEW
         if not self._available(self._detail):
@@ -371,7 +398,7 @@ class DetailOptions(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_INTERVAL)
         self._timer.timeout.connect(self._check)
-        self._layers = GpuLayers(None, self)
+        self._layers = GpuLayers(self)
         if self._detail != Detail.PREVIEW:
             self._bake()
 
@@ -433,23 +460,24 @@ class DetailOptions(QObject):
         if not isinstance(result, GpuBase):
             self._display(self._detail, array_image(result))
             return
-        self._display(self._detail, layers=GpuLayers(result, self))
-        size, layers = self._texture_size, self._layers
-        self._submit(lambda cancelled: self._source.bake_decals(size, cancelled), layers.add_decals)
+        self._display(self._detail, base=result)
+        size = self._texture_size
+        self._submit(
+            lambda cancelled: self._source.bake_decals(size, cancelled), self._layers.add_decals,
+        )
 
     def _display(
         self,
         detail: Detail,
         image: QImage | None = None,
-        layers: GpuLayers | None = None,
+        base: GpuBase | None = None,
     ) -> None:
         if image is not None:
             self._show(image)
-        old = self._layers
-        self._layers = layers or GpuLayers(None, self)
+        if base is not None or self._shown == Detail.GPU:
+            self._layers.set_base(base)
         self._shown = detail
         self.shownChanged.emit()
-        self._retire(old)
 
     def cancel(self) -> None:
         self._generation += 1
@@ -497,7 +525,7 @@ class DetailOptions(QObject):
     def gpuShown(self) -> bool:
         return self._shown == Detail.GPU
 
-    @pyqtProperty(QObject, notify=shownChanged)
+    @pyqtProperty(QObject, constant=True)
     def gpuLayers(self) -> GpuLayers:
         return self._layers
 

@@ -57,6 +57,8 @@ class MeshBytes(NamedTuple):
 
 
 def qbytes(array: np.ndarray) -> QByteArray:
+    if not array.size:
+        return QByteArray()
     return QByteArray(memoryview(np.ascontiguousarray(array)).cast("B"))
 
 

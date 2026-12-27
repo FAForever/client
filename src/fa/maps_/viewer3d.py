@@ -63,7 +63,6 @@ RESOURCE_ICON_SIZE = 20
 ARMY_ICON_SIZE = 24
 # the part of the spawn icon painted in its army's color
 ARMY_ICON_GRAY = QColor(115, 115, 115)
-RETIRED_FRAMES = 2
 
 
 class ImageTexture(QQuick3DTextureData):
@@ -71,6 +70,9 @@ class ImageTexture(QQuick3DTextureData):
         super().__init__()
         self.setFormat(QQuick3DTextureData.Format.RGBA8)
         self.setHasTransparency(False)
+        self.set_image(image)
+
+    def set_image(self, image: QImage) -> None:
         image = image.convertToFormat(QImage.Format.Format_RGBA8888)
         self.setSize(QSize(image.width(), image.height()))
         self.setTextureData(image.constBits().asstring(image.sizeInBytes()))
@@ -520,8 +522,6 @@ class MapViewer3D(QQuickView):
         mesh = terrain_mesh(terrain.heights, COARSE_GRID_SIZE)
         self._geometry = TerrainGeometry(mesh_bytes(mesh.vertices, mesh.indices))
         self._texture = ImageTexture(texture)
-        self._retired: list[list] = []
-        self.frameSwapped.connect(self._release_retired)
         self.options = ViewerOptions(
             terrain,
             config.Settings.get(AXES_SETTING, True, type=bool),
@@ -537,11 +537,10 @@ class MapViewer3D(QQuickView):
         if source is not None:
             self.detail = DetailOptions(
                 source,
-                self._show_image,
+                self._texture.set_image,
                 config.Settings.get(DETAIL_SETTING, 0, type=int),
                 config.Settings.get(TEXTURE_SIZE_SETTING, DEFAULT_TEXTURE_SIZE, type=int),
                 self,
-                retire=self.retire,
             )
         initial_properties = {
             "terrainGeometry": self._geometry,
@@ -570,22 +569,6 @@ class MapViewer3D(QQuickView):
         self.closing.connect(self.save_settings)
         if self.detail is not None:
             self.closing.connect(self.detail.cancel)
-
-    def _show_image(self, image: QImage) -> None:
-        old, self._texture = self._texture, ImageTexture(image)
-        if (root := self.rootObject()) is not None:
-            root.setProperty("terrainTexture", self._texture)
-        self.retire(old)
-
-    def retire(self, obj: QObject) -> None:
-        self._retired.append([obj, RETIRED_FRAMES])
-
-    def _release_retired(self) -> None:
-        for entry in self._retired:
-            entry[1] -= 1
-            if entry[1] == 0:
-                entry[0].deleteLater()
-        self._retired = [entry for entry in self._retired if entry[1] > 0]
 
     def log_warnings(self, warnings: list[QQmlError]) -> None:
         for warning in warnings:

@@ -4,9 +4,6 @@ import zipfile
 
 import numpy as np
 import pytest
-from PyQt6.QtCore import QCoreApplication
-from PyQt6.QtCore import QEvent
-from PyQt6.QtCore import QObject
 from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QImage
 
@@ -546,53 +543,40 @@ def test_viewer_renders_gpu_detail(application, qtbot, qtlog, mocker, tmp_path):
     viewer.deleteLater()
 
 
-def test_new_texture_size_gets_a_new_texture(application, qtbot, mocker):
+def test_new_texture_size_fills_the_same_texture(application, qtbot, mocker):
     def setting(key, default=None, type=str):
         return Detail.TEXTURES if key == DETAIL_SETTING else default
 
     mocker.patch.object(config.Settings, "get", side_effect=setting)
     mocker.patch.object(config.Settings, "set")
     source = FakeSource()
+    source.bake = lambda detail, size, cancelled: solid((200, 0, 0, 255), size // 256)
     viewer = MapViewer3D(Terrain(FLAT, 1.0, (0, 1, 0)), source.preview, None, None, None, source)
     qtbot.waitUntil(lambda: not viewer.detail.baking)
-    first = viewer.rootObject().property("terrainTexture")
+    texture = viewer.rootObject().property("terrainTexture")
+    assert texture.size().width() == 8
     viewer.detail.textureSize = 1024
     qtbot.waitUntil(lambda: not viewer.detail.baking)
-    assert viewer.rootObject().property("terrainTexture") is not first
+    assert viewer.rootObject().property("terrainTexture") is texture
+    assert texture.size().width() == 4
     viewer.deleteLater()
 
 
-@pytest.fixture
-def settings_default(mocker):
-    mocker.patch.object(
-        config.Settings, "get", side_effect=lambda key, default=None, type=str: default,
-    )
-    mocker.patch.object(config.Settings, "set")
-
-
-def test_retired_objects_outlive_two_frames(application, settings_default):
-    viewer = MapViewer3D(Terrain(FLAT, 1.0, (0, 1, 0)), FakeSource().preview)
-    retired = QObject()
-    destroyed = []
-    retired.destroyed.connect(lambda: destroyed.append(True))
-    viewer.retire(retired)
-    viewer._release_retired()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
-    assert not destroyed
-    viewer._release_retired()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
-    assert destroyed
-    viewer.deleteLater()
-
-
-def test_decals_come_as_new_objects(application, tmp_path):
+def test_gpu_layers_keep_their_objects(application, tmp_path):
     folder = MapFolder(tmp_path)
     surface = unlit_surface([])._replace(decals=[red_decal(folder)])
-    layers = GpuLayers(gpu_base(bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))))
-    before = layers.normals, layers.decalAtlas, layers.decalGeometry
+    layers = GpuLayers()
+    objects = [*layers.strata, *layers.masks, layers.geometry, layers.normals, layers.ramp]
+    objects += [layers.decalAtlas, layers.decalGeometry]
     changed = []
     layers.decalsChanged.connect(lambda: changed.append(True))
+    layers.set_base(gpu_base(bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))))
+    assert not layers.hasDecals and layers.mapSize.x() == 8
     layers.add_decals(gpu_decals(bake_decals(FLAT, surface, folder.files, 16)))
     assert changed and layers.hasDecals
-    after = layers.normals, layers.decalAtlas, layers.decalGeometry
-    assert all(new is not old for new, old in zip(after, before))
+    assert layers.decalAtlas.size().width() > 1
+    after = [*layers.strata, *layers.masks, layers.geometry, layers.normals, layers.ramp]
+    after += [layers.decalAtlas, layers.decalGeometry]
+    assert all(new is old for new, old in zip(after, objects))
+    layers.set_base(None)
+    assert not layers.hasDecals and layers.mapSize.x() == 1
