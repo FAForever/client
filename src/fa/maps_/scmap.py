@@ -36,6 +36,10 @@ class Water(NamedTuple):
     abyss_elevation: float
     # by depth from the surface (0) to the abyss (1), its alpha how much it covers the terrain
     ramp: str
+    surface_color: Vector = (0.0, 0.7, 1.5)
+    color_lerp: tuple[float, float] = (0.06, 0.12)
+    sky_reflection: float = 1.0
+    cubemap: str = ""
 
 
 class Surface(NamedTuple):
@@ -113,10 +117,12 @@ def _read_surface(reader: _Reader) -> Surface:
     lighting = reader.unpack(f"{LIGHTING_FLOATS}f")
 
     has_water, = reader.unpack("B")
-    elevation, _, abyss_elevation, *_ = reader.unpack(f"{WATER_FLOATS}f")
-    reader.string()
+    values = reader.unpack(f"{WATER_FLOATS}f")
+    cubemap = reader.string()
     ramp = reader.string()
-    water = Water(elevation, abyss_elevation, ramp) if has_water else None
+    water = None
+    if has_water:
+        water = Water(values[0], values[2], ramp, values[3:6], values[6:8], values[12], cubemap)
     reader.skip(WAVE_TEXTURES * 4)
     for _ in range(WAVE_TEXTURES):
         reader.skip(8)

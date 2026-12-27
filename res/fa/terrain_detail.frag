@@ -32,8 +32,11 @@ void MAIN()
     if (hasWater > 0.5 && normalDepth.a > 0.0) {
         // from the first texel's center to the last one's
         float width = float(textureSize(ramp, 0).x);
-        vec4 water = texture(ramp, vec2((normalDepth.a * (width - 1.0) + 0.5) / width, 0.5));
+        float depth = normalDepth.a;
+        vec4 water = texture(ramp, vec2((depth * (width - 1.0) + 0.5) / width, 0.5));
         color = mix(color, water.rgb, water.a);
+        color = mix(color, surfaceColor, clamp(depth, colorLerp.x, colorLerp.y));
+        color = mix(color, skyColor, skyAmount);
     }
     FRAGCOLOR = vec4(clamp(color, 0.0, 1.0), 1.0);
 }

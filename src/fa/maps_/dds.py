@@ -7,10 +7,15 @@ FOURCC_FLAG = 0x4
 ALPHA_FLAG = 0x1
 
 
-def decode_dds(data: bytes, min_size: tuple[int, int] | None = None) -> np.ndarray:
+def decode_dds(
+    data: bytes,
+    min_size: tuple[int, int] | None = None,
+    face: int = 0,
+) -> np.ndarray:
     """
     RGBA array of shape (height, width, 4) of the full image, or of its smallest
-    mipmap level still at least min_size (width, height) large.
+    mipmap level still at least min_size (width, height) large. A cubemap's faces
+    are +x, -x, +y (up), -y, +z and -z.
     """
     if len(data) < HEADER_SIZE or data[:4] != b"DDS ":
         raise ValueError("Not a DDS image")
@@ -41,9 +46,16 @@ def decode_dds(data: bytes, min_size: tuple[int, int] | None = None) -> np.ndarr
         def level_size(w: int, h: int) -> int:
             return w * h * (bits // 8)
 
-    offset = HEADER_SIZE
+    levels = max(1, levels)
+    face_size, level_width, level_height = 0, width, height
+    for _ in range(levels):
+        face_size += level_size(level_width, level_height)
+        level_width, level_height = max(1, level_width // 2), max(1, level_height // 2)
+    offset = HEADER_SIZE + face * face_size
+    if offset + level_size(width, height) > len(data):
+        raise ValueError(f"No face {face} in DDS image")
     min_width, min_height = min_size or (width, height)
-    for _ in range(max(1, levels) - 1):
+    for _ in range(levels - 1):
         next_width, next_height = max(1, width // 2), max(1, height // 2)
         next_offset = offset + level_size(width, height)
         if (

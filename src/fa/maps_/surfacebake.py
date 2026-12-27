@@ -21,8 +21,11 @@ CHUNK_ROWS = 256
 RELIEF_AMBIENT = 0.35
 MIN_NORMAL_UP = 0.2
 # RGBA from the water surface to the abyss, if the map's ramp texture is missing
-FALLBACK_WATER_RAMP = ((70, 150, 170, 90), (10, 40, 90, 240))
+FALLBACK_WATER_RAMP = ((0, 255, 255, 0), (0, 0, 24, 255))
 WATER_RAMP_WIDTH = 1024
+FALLBACK_SKY = (80, 100, 150)
+CUBEMAP_UP = 2
+SKY_FRESNEL = 0.08
 # the largest mipmap level of strata given to the GPU
 GPU_STRATUM_SIZE = 1024
 
@@ -118,22 +121,22 @@ def bake_relief(
 class _Textures:
     def __init__(self, files: GameFiles) -> None:
         self._files = files
-        self._decoded: dict[tuple[str, int, int], np.ndarray | None] = {}
+        self._decoded: dict[tuple[str, int, int, int], np.ndarray | None] = {}
 
-    def get(self, path: str, width: float, height: float) -> np.ndarray | None:
+    def get(self, path: str, width: float, height: float, face: int = 0) -> np.ndarray | None:
         """The smallest mipmap level of at least width by height pixels."""
-        key = path.lower(), _power_of_two(width), _power_of_two(height)
+        key = path.lower(), _power_of_two(width), _power_of_two(height), face
         if key not in self._decoded:
-            self._decoded[key] = self._decode(path, key[1], key[2])
+            self._decoded[key] = self._decode(path, key[1], key[2], face)
         return self._decoded[key]
 
-    def _decode(self, path: str, width: int, height: int) -> np.ndarray | None:
+    def _decode(self, path: str, width: int, height: int, face: int) -> np.ndarray | None:
         if not path or (data := self._files.read(path)) is None:
             if path:
                 logger.debug("Map texture %s not found", path)
             return None
         try:
-            return decode_dds(data, (width, height)).astype(np.float32)
+            return decode_dds(data, (width, height), face).astype(np.float32)
         except ValueError as e:
             logger.warning("Could not decode map texture %s: %s", path, e)
             return None
@@ -211,7 +214,7 @@ def bake_surface(
     details = _bake_details(heights, surface, textures, rows, cols, decals, cancelled)
     if details is None:
         return None
-    overlay, slopes, ramp = details
+    overlay, slopes, water_colors = details
     out = np.empty((rows, cols, 4), np.uint8)
     out[..., 3] = 255
     multiplier = surface.lighting_multiplier
@@ -230,13 +233,12 @@ def bake_surface(
         light = _shade(slopes[chunk], surface.sun_direction)[..., None] * sun_color + ambience
         light = multiplier * light + shadow * (1 - light)
         color *= light
-        if surface.water is not None and ramp is not None:
+        if surface.water is not None and water_colors is not None:
             heights_chunk = _resample(heights[..., None], height_rows.part(chunk), height_cols)
             under, depth = _water_depth(heights_chunk[..., 0], surface.water)
             if under.any():
-                texel = _sample_ramp(ramp, depth[under])
-                current = color[under]
-                color[under] = current + (texel[:, :3] - current) * (texel[:, 3:] / 255)
+                water_color = _under_water(color[under], depth[under], surface.water, *water_colors)
+                color[under] = water_color
         out[chunk, :, :3] = _to_bytes(color)
     return out
 
@@ -253,6 +255,7 @@ class SurfaceLayers(NamedTuple):
     # normal in RGB, how deep under water in A, from the surface (0) to the abyss
     normals: np.ndarray
     ramp: np.ndarray | None
+    sky: tuple[float, float, float]
     surface: Surface
     # width and height in game units
     map_size: tuple[float, float]
@@ -290,7 +293,7 @@ def bake_layers(
     details = _bake_details(heights, surface, textures, rows, cols, True, cancelled)
     if details is None:
         return None
-    overlay, slopes, ramp = details
+    overlay, slopes, water_colors = details
     assert overlay is not None
     normals = np.empty((rows, cols, 4), np.uint8)
     height_rows = _axis(rows, heights.shape[0], False)
@@ -309,7 +312,10 @@ def bake_layers(
         else:
             normals[chunk, :, 3] = 0
     map_size = float(heights.shape[1] - 1), float(heights.shape[0] - 1)
-    return SurfaceLayers(strata, scales, masks, overlay, normals, ramp, surface, map_size)
+    ramp, sky = water_colors if water_colors is not None else (None, np.zeros(3, np.float32))
+    return SurfaceLayers(
+        strata, scales, masks, overlay, normals, ramp, tuple(sky.tolist()), surface, map_size,
+    )
 
 
 def _is_xp(surface: Surface) -> bool:
@@ -324,8 +330,11 @@ def _bake_details(
         cols: int,
         decals: bool,
         cancelled: Callable[[], bool],
-) -> tuple[np.ndarray | None, np.ndarray, np.ndarray | None] | None:
-    """Decals premultiplied by coverage if wanted, normals as slopes and the water ramp."""
+) -> tuple[np.ndarray | None, np.ndarray, tuple[np.ndarray, np.ndarray] | None] | None:
+    """
+    Decals premultiplied by coverage if wanted, normals as slopes,
+    and the water's ramp and what it reflects.
+    """
     pixels_per_unit = cols / (heights.shape[1] - 1)
     corner_slopes = _slopes(heights)
     slope_rows = _axis(rows, heights.shape[0], False)
@@ -341,11 +350,38 @@ def _bake_details(
                 return None
             if decal.kind in (ALBEDO_DECAL, NORMALS_DECAL) and decal.textures:
                 _draw_decal(decal, textures, overlay, slopes, pixels_per_unit)
-    ramp = None
-    if surface.water is not None:
-        texture = textures.get(surface.water.ramp, WATER_RAMP_WIDTH, 1)
-        ramp = np.array(FALLBACK_WATER_RAMP, np.float32) if texture is None else texture[0]
-    return overlay, slopes, ramp
+    if (water := surface.water) is None:
+        return overlay, slopes, None
+    texture = textures.get(water.ramp, WATER_RAMP_WIDTH, 1)
+    ramp = np.array(FALLBACK_WATER_RAMP, np.float32) if texture is None else texture[0]
+    cube = textures.get(water.cubemap, 16, 16, CUBEMAP_UP)
+    sky = np.array(FALLBACK_SKY, np.float32) if cube is None else cube[..., :3].mean(axis=(0, 1))
+    return overlay, slopes, (ramp, sky)
+
+
+def sky_amount(water: Water) -> float:
+    # the game's default of 1.5 is too high, it counts as 1
+    amount = 1.0 if water.sky_reflection == 1.5 else water.sky_reflection
+    return min(max(SKY_FRESNEL * amount, 0.0), 1.0)
+
+
+def _under_water(
+        color: np.ndarray,
+        depth: np.ndarray,
+        water: Water,
+        ramp: np.ndarray,
+        sky: np.ndarray,
+) -> np.ndarray:
+    """
+    Terrain colors under water as the game shows them from above: tinted by the
+    ramp for their depth, then the surface's own color and its sky reflection.
+    """
+    texel = _sample_ramp(ramp, depth)
+    color = color + (texel[:, :3] - color) * (texel[:, 3:] / 255)
+    surface = np.array(water.surface_color, np.float32) * 255
+    color += (surface - color) * np.clip(depth, *water.color_lerp)[:, None]
+    color += (sky - color) * sky_amount(water)
+    return color
 
 
 def _water_depth(heights: np.ndarray, water: Water) -> tuple[np.ndarray, np.ndarray]:

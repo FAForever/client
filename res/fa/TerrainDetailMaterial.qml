@@ -141,6 +141,10 @@ CustomMaterial {
 
     property vector2d mapSize: layers.mapSize
     property real hasWater: layers.hasWater ? 1 : 0
+    property vector3d surfaceColor: layers.surfaceColor
+    property vector2d colorLerp: layers.colorLerp
+    property vector3d skyColor: layers.skyColor
+    property real skyAmount: layers.skyAmount
     property real lightingMultiplier: layers.lightingMultiplier
     property vector3d sunDirection: layers.sunDirection
     property vector3d sunColor: layers.sunColor

@@ -27,6 +27,7 @@ from src.fa.maps_.surfacebake import SurfaceLayers
 from src.fa.maps_.surfacebake import bake_layers
 from src.fa.maps_.surfacebake import bake_relief
 from src.fa.maps_.surfacebake import bake_surface
+from src.fa.maps_.surfacebake import sky_amount
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +76,8 @@ class GpuLayers(QObject):
             black, white = (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
             surface = Surface("", 1.0, (0, 1, 0), black, white, black, [], [], (empty, empty))
             layers = SurfaceLayers(
-                [None] * 10, [1.0] * 10, (empty, empty), empty, empty, None, surface, (1, 1),
+                [None] * 10, [1.0] * 10, (empty, empty), empty, empty, None, (0, 0, 0), surface,
+                (1, 1),
             )
         self._strata = [ArrayTexture(empty if strip is None else strip) for strip in layers.strata]
         self._masks = [ArrayTexture(mask) for mask in layers.masks]
@@ -116,6 +118,25 @@ class GpuLayers(QObject):
     @pyqtProperty(bool, constant=True)
     def hasWater(self) -> bool:
         return self._layers.ramp is not None
+
+    @pyqtProperty(QVector3D, constant=True)
+    def surfaceColor(self) -> QVector3D:
+        water = self._layers.surface.water
+        return QVector3D(*water.surface_color) if water is not None else QVector3D()
+
+    @pyqtProperty(QVector2D, constant=True)
+    def colorLerp(self) -> QVector2D:
+        water = self._layers.surface.water
+        return QVector2D(*water.color_lerp) if water is not None else QVector2D()
+
+    @pyqtProperty(QVector3D, constant=True)
+    def skyColor(self) -> QVector3D:
+        return QVector3D(*self._layers.sky) / 255
+
+    @pyqtProperty(float, constant=True)
+    def skyAmount(self) -> float:
+        water = self._layers.surface.water
+        return sky_amount(water) if water is not None else 0.0
 
     @pyqtProperty(float, constant=True)
     def lightingMultiplier(self) -> float:

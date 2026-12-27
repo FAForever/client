@@ -30,11 +30,13 @@ BLUE = (0, 0, 255, 255)
 ARGB_MASKS = (0xFF0000, 0xFF00, 0xFF, 0xFF000000)
 
 
-def dds(width: int, height: int, levels: list[bytes], fourcc: bytes = b"") -> bytes:
+def dds(
+        width: int, height: int, levels: list[bytes], fourcc: bytes = b"", mipmaps: int = 0,
+) -> bytes:
     header = bytearray(128)
     header[:4] = b"DDS "
     struct.pack_into("<IIII", header, 4, 124, 0, height, width)
-    struct.pack_into("<I", header, 28, len(levels))
+    struct.pack_into("<I", header, 28, mipmaps or len(levels))
     struct.pack_into("<II", header, 76, 32, 0x4 if fourcc else 0x41)
     header[84:88] = fourcc or bytes(4)
     struct.pack_into("<5I", header, 88, 32, *ARGB_MASKS)
@@ -181,7 +183,8 @@ def test_read_surface(tmp_path, version, water):
     assert surface.decals[0].rotation == pytest.approx(DECALS[0].rotation)
     np.testing.assert_array_equal(surface.masks[0], masks[0])
     np.testing.assert_array_equal(surface.masks[1], masks[1])
-    assert surface.water == (Water(17.5, 2.5, "/ramp.dds") if water else None)
+    expected = Water(17.5, 2.5, "/ramp.dds", (0, 1, 2), (3, 4), 9, "/water.dds")
+    assert surface.water == (expected if water else None)
 
 
 def test_read_surface_truncated(tmp_path):
@@ -331,7 +334,8 @@ def test_bake_covers_terrain_under_water(tmp_path):
     lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
     # clear at the surface, opaque blue at the abyss
     ramp = np.array([[(0, 0, 255, 0), (0, 0, 255, 255)]], np.uint8)
-    water = Water(10.0, 0.0, folder.texture("ramp.dds", ramp))
+    # without the surface's own color or reflections
+    water = Water(10.0, 0.0, folder.texture("ramp.dds", ramp), color_lerp=(0, 0), sky_reflection=0)
     heights = np.tile(np.linspace(0, 16, 9, dtype=np.float32), (9, 1))
     surface = unlit_surface([lower])._replace(water=water)
     out = bake_surface(heights, surface, folder.files, 16, False, solid(BLUE))
@@ -376,6 +380,23 @@ def test_bake_layers_water_depth(tmp_path):
     depth = layers.normals[8, :, 3]
     assert depth[0] > 200 and depth[7] > 0 and (depth[8:] == 0).all()
     assert (layers.masks[1] == 0).all()
+
+
+def test_bake_adds_water_surface_color_and_sky(tmp_path):
+    folder = MapFolder(tmp_path)
+    lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
+    clear = folder.texture("ramp.dds", np.zeros((1, 2, 4), np.uint8))
+    cube = np.zeros((6, 4, 4, 4), np.uint8)
+    cube[2] = (200, 0, 0, 255)
+    sky = dds(4, 4, [argb(face) for face in cube], mipmaps=1)
+    (folder.dir / "env" / "sky.dds").write_bytes(sky)
+    surface = Water(10.0, 0.0, clear, (0, 1, 0), (0.5, 0.5), 2.5, "/maps/test/env/sky.dds")
+    out = bake_surface(
+        FLAT, unlit_surface([lower])._replace(water=surface), folder.files, 16,
+        False, solid(BLUE),
+    )
+    # half the surface's green, then a fifth of the sky's red from above
+    assert out[8, 8, :3].tolist() == pytest.approx([80, 142, 40], abs=1)
 
 
 def test_bake_can_be_cancelled(tmp_path):
