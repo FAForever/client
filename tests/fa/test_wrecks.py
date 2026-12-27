@@ -1,3 +1,6 @@
+import time
+
+from src.fa.maps_.wrecks import POSITION_LINE
 from src.fa.maps_.wrecks import Wreck
 from src.fa.maps_.wrecks import read_map_wrecks
 
@@ -94,3 +97,10 @@ def test_position_accepts_lua_numerals(tmp_path):
         Wreck("uel0202", 300.0, -0.25, optional=True),
         Wreck("uel0202", 0.5, 7.0, optional=True),
     ]
+
+
+def test_position_matches_in_linear_time():
+    line = "Position = { " + "1" * 20_000 + "x, 2, 3 }"
+    start = time.perf_counter()
+    assert POSITION_LINE.search(line) is None
+    assert time.perf_counter() - start < 1
