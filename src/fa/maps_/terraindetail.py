@@ -13,6 +13,7 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QImage
 from PyQt6.QtGui import QVector2D
 from PyQt6.QtGui import QVector3D
+from PyQt6.QtQuick3D import QQuick3DGeometry
 from PyQt6.QtQuick3D import QQuick3DTextureData
 lazy import numpy as np
 
@@ -28,6 +29,10 @@ from src.fa.maps_.surfacebake import bake_layers
 from src.fa.maps_.surfacebake import bake_relief
 from src.fa.maps_.surfacebake import bake_surface
 from src.fa.maps_.surfacebake import sky_amount
+from src.fa.maps_.terrainmesh import DECAL_VERTEX_FLOATS
+from src.fa.maps_.terrainmesh import DecalGeometry
+from src.fa.maps_.terrainmesh import TerrainGeometry
+from src.fa.maps_.terrainmesh import terrain_mesh
 
 logger = logging.getLogger(__name__)
 
@@ -75,13 +80,20 @@ class GpuLayers(QObject):
         if layers is None:
             black, white = (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
             surface = Surface("", 1.0, (0, 1, 0), black, white, black, [], [], (empty, empty))
+            mesh = terrain_mesh(np.zeros((2, 2), np.float32), 2)
             layers = SurfaceLayers(
-                [None] * 10, [1.0] * 10, (empty, empty), empty, empty, None, (0, 0, 0), surface,
-                (1, 1),
+                [None] * 10, [1.0] * 10, (empty, empty), mesh, None, empty, None, (0, 0, 0),
+                surface, (1, 1),
             )
         self._strata = [ArrayTexture(empty if strip is None else strip) for strip in layers.strata]
         self._masks = [ArrayTexture(mask) for mask in layers.masks]
-        self._decals = ArrayTexture(layers.decals)
+        self._geometry = TerrainGeometry(layers.mesh)
+        decals = layers.decals
+        self._decal_atlas = ArrayTexture(empty if decals is None else decals.atlas)
+        self._decal_geometry = DecalGeometry(
+            np.zeros((0, DECAL_VERTEX_FLOATS), np.float32) if decals is None else decals.vertices,
+            np.zeros(0, np.uint32) if decals is None else decals.indices,
+        )
         self._normals = ArrayTexture(layers.normals)
         ramp = empty if layers.ramp is None else np.clip(layers.ramp[None] + 0.5, 0, 255)
         self._ramp = ArrayTexture(ramp.astype(np.uint8))
@@ -99,9 +111,21 @@ class GpuLayers(QObject):
     def masks(self) -> list[QQuick3DTextureData]:
         return self._masks
 
+    @pyqtProperty(QQuick3DGeometry, constant=True)
+    def geometry(self) -> QQuick3DGeometry:
+        return self._geometry
+
+    @pyqtProperty(bool, constant=True)
+    def hasDecals(self) -> bool:
+        return self._layers.decals is not None
+
+    @pyqtProperty(QQuick3DGeometry, constant=True)
+    def decalGeometry(self) -> QQuick3DGeometry:
+        return self._decal_geometry
+
     @pyqtProperty(QQuick3DTextureData, constant=True)
-    def decals(self) -> QQuick3DTextureData:
-        return self._decals
+    def decalAtlas(self) -> QQuick3DTextureData:
+        return self._decal_atlas
 
     @pyqtProperty(QQuick3DTextureData, constant=True)
     def normals(self) -> QQuick3DTextureData:

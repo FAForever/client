@@ -24,6 +24,8 @@ class Decal(NamedTuple):
     scale: Vector
     position: Vector
     rotation: Vector
+    cut_off: float = 0.0
+    near_cut_off: float = 0.0
 
 
 class Stratum(NamedTuple):
@@ -146,9 +148,9 @@ def _read_surface(reader: _Reader) -> Surface:
     for _ in range(reader.int()):
         _, kind, count = reader.unpack("iii")
         textures = [reader.sized_string() for _ in range(count)]
-        values = reader.unpack("9f")
-        reader.skip(12)
-        decals.append(Decal(kind, textures, values[0:3], values[3:6], values[6:9]))
+        values = reader.unpack("11f")
+        reader.skip(4)
+        decals.append(Decal(kind, textures, *(values[i:i + 3] for i in (0, 3, 6)), *values[9:]))
     for _ in range(reader.int()):
         reader.skip(4)
         reader.string()

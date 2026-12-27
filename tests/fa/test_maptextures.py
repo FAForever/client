@@ -149,7 +149,7 @@ def scmap_bytes(
         data += struct.pack("<iii", i, decal.kind, len(decal.textures))
         data += b"".join(struct.pack("<i", len(path)) + path.encode() for path in decal.textures)
         data += struct.pack("<9f", *decal.scale, *decal.position, *decal.rotation)
-        data += struct.pack("<ffi", 1000, 0, -1)
+        data += struct.pack("<ffi", decal.cut_off, decal.near_cut_off, -1)
     data += struct.pack("<ii", 1, 7) + cstr("group") + struct.pack("<3i", 2, 0, 1)
     normal_map = rgba_dds(solid((0, 128, 0, 128), 2))
     data += struct.pack("<iii", 2, 2, 1) + struct.pack("<i", len(normal_map)) + normal_map
@@ -161,7 +161,7 @@ def scmap_bytes(
 
 STRATA = [("/env/lower.dds", 4.0), *((f"/env/layer{i}.dds", float(i)) for i in range(1, 10))]
 DECALS = [
-    Decal(1, ["/env/decal.dds", ""], (8.0, 8.0, 4.0), (1.0, 2.0, 3.0), (0.0, 1.5, 0.0)),
+    Decal(1, ["/env/decal.dds", ""], (8.0, 8.0, 4.0), (1.0, 2.0, 3.0), (0.0, 1.5, 0.0), 300.0),
     Decal(2, ["/env/normals.dds"], (2.0, 2.0, 2.0), (5.0, 6.0, 7.0), (0.0, 0.0, 0.0)),
 ]
 
@@ -181,6 +181,7 @@ def test_read_surface(tmp_path, version, water):
     assert surface.strata == [Stratum(*stratum) for stratum in STRATA]
     assert [decal.textures for decal in surface.decals] == [decal.textures for decal in DECALS]
     assert surface.decals[0].rotation == pytest.approx(DECALS[0].rotation)
+    assert (surface.decals[0].cut_off, surface.decals[0].near_cut_off) == (300.0, 0.0)
     np.testing.assert_array_equal(surface.masks[0], masks[0])
     np.testing.assert_array_equal(surface.masks[1], masks[1])
     expected = Water(17.5, 2.5, "/ramp.dds", (0, 1, 2), (3, 4), 9, "/water.dds")
@@ -353,7 +354,7 @@ def test_bake_layers_for_the_gpu(tmp_path):
     surface = unlit_surface([Stratum("/env/missing.dds", 4.0), red], masks)._replace(water=water)
     decal = Decal(
         1, [folder.texture("decal.dds", solid((255, 0, 0, 128)))], (2, 0, 2), (0, 0, 0),
-        (0, 0, 0),
+        (0, 0, 0), 300.0, 0.0,
     )
     surface = surface._replace(decals=[decal])
     layers = bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))
@@ -366,10 +367,30 @@ def test_bake_layers_for_the_gpu(tmp_path):
     assert layers.masks[0][0, 0].tolist() == [10, 0, 0, 0]
     assert layers.masks[1][0, 0].tolist() == [0, 0, 0, 0]
     assert layers.normals[8, 8].tolist() == [128, 255, 128, 0]
-    assert layers.decals[0, 0].tolist() == [128, 0, 0, 128]
-    assert layers.decals[8, 8].tolist() == [0, 0, 0, 0]
+    assert layers.mesh.step == 1 and len(layers.mesh.vertices) == 81
+    decals = layers.decals
+    assert (decals.atlas[..., 0] == 255).all() and (decals.atlas[..., 3] == 128).all()
+    assert decals.vertices.shape == (9, 11) and len(decals.indices) == 2 * 2 * 6
+    far = decals.vertices[-1]
+    assert far[:5].tolist() == [2, 0, 2, 1, 1]
+    side = len(decals.atlas)
+    inset = [0.5 / side, 0.5 / side, 1 - 1 / side, 1 - 1 / side]
+    assert far[5:].tolist() == pytest.approx([*inset, 300, 0])
     assert layers.ramp is not None and len(layers.ramp) == 2
     assert layers.map_size == (8.0, 8.0)
+
+
+def test_gpu_decals_turn_like_baked_ones(tmp_path):
+    folder = MapFolder(tmp_path)
+    texture = folder.texture("decal.dds", solid(RED))
+    decal = Decal(1, [texture], (2, 0, 1), (4, 0, 4), (0, math.pi / 2, 0))
+    surface = unlit_surface([])._replace(decals=[decal])
+    layers = bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))
+    vertices = layers.decals.vertices
+    at = {(round(x), round(z)): (u, v) for x, _, z, u, v in vertices[:, :5]}
+    assert at[(4, 4)] == pytest.approx((0, 0), abs=1e-6)
+    assert at[(4, 6)] == pytest.approx((1, 0), abs=1e-6)
+    assert at[(3, 4)] == pytest.approx((0, 1), abs=1e-6)
 
 
 def test_bake_layers_water_depth(tmp_path):
@@ -487,8 +508,11 @@ def test_viewer_renders_gpu_detail(application, qtbot, qtlog, mocker, tmp_path):
     mocker.patch.object(config.Settings, "set")
     folder = MapFolder(tmp_path)
     lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
-    surface = unlit_surface([lower])._replace(water=Water(1.0, 0.0, ""))
+    texture = folder.texture("decal.dds", solid(RED))
+    decal = Decal(1, [texture], (4, 0, 4), (2, 0, 2), (0, 0, 0), 300)
+    surface = unlit_surface([lower])._replace(water=Water(1.0, 0.0, ""), decals=[decal])
     layers = bake_layers(FLAT, surface, folder.files, 16, solid(BLUE))
+    assert layers.decals is not None
     source = FakeSource()
     source.bake = lambda detail, size, cancelled: layers
     viewer = MapViewer3D(Terrain(FLAT, 1.0, (0, 1, 0)), source.preview, None, None, None, source)

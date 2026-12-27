@@ -35,13 +35,15 @@ from src.fa.maps_.props import MapProp
 from src.fa.maps_.terraindetail import DEFAULT_TEXTURE_SIZE
 from src.fa.maps_.terraindetail import DetailOptions
 from src.fa.maps_.terraindetail import TerrainSource
+from src.fa.maps_.terrainmesh import COARSE_GRID_SIZE
+from src.fa.maps_.terrainmesh import TerrainGeometry
+from src.fa.maps_.terrainmesh import terrain_mesh
 from src.fa.maps_.wrecks import Wreck
 from src.replays.replaydetails.pixmaps import units_pixmaps
 
 logger = logging.getLogger(__name__)
 
 QML_FILE = os.path.join(util.COMMON_DIR, "fa", "map_viewer_3d.qml")
-MAX_GRID_SIZE = 257
 AXES_SETTING = "mapPreview/axes3d"
 HEIGHT_SCALE_SETTING = "mapPreview/heightScale3d"
 GRID_STEP_SETTING = "mapPreview/gridStep3d"
@@ -60,47 +62,6 @@ RESOURCE_ICON_SIZE = 20
 ARMY_ICON_SIZE = 24
 # the part of the spawn icon painted in its army's color
 ARMY_ICON_GRAY = QColor(115, 115, 115)
-
-
-class TerrainGeometry(QQuick3DGeometry):
-    def __init__(self, heights: np.ndarray) -> None:
-        super().__init__()
-        cells = max(heights.shape) - 1
-        step = 1 << max(0, math.ceil(math.log2(cells / (MAX_GRID_SIZE - 1))))
-        heights = heights[::step, ::step]
-        rows, cols = heights.shape
-        z, x = np.mgrid[0:rows, 0:cols].astype(np.float32)
-        dz, dx = np.gradient(heights, step)
-        normals = np.dstack((-dx, np.ones_like(heights), -dz))
-        normals /= np.linalg.norm(normals, axis=2, keepdims=True)
-        vertices = np.dstack((
-            x * step, heights, z * step,
-            normals,
-            x / (cols - 1), z / (rows - 1),
-        )).astype(np.float32)
-
-        index = np.arange(rows * cols, dtype=np.uint32).reshape(rows, cols)
-        top_left, top_right = index[:-1, :-1], index[:-1, 1:]
-        bottom_left, bottom_right = index[1:, :-1], index[1:, 1:]
-        triangles = np.stack(
-            (top_left, bottom_left, top_right, top_right, bottom_left, bottom_right),
-            axis=-1,
-        )
-
-        attribute = QQuick3DGeometry.Attribute
-        f32 = attribute.ComponentType.F32Type
-        self.setPrimitiveType(QQuick3DGeometry.PrimitiveType.Triangles)
-        self.setStride(vertices.shape[2] * 4)
-        self.addAttribute(attribute.Semantic.PositionSemantic, 0, f32)
-        self.addAttribute(attribute.Semantic.NormalSemantic, 12, f32)
-        self.addAttribute(attribute.Semantic.TexCoord0Semantic, 24, f32)
-        self.addAttribute(attribute.Semantic.IndexSemantic, 0, attribute.ComponentType.U32Type)
-        self.setVertexData(vertices.tobytes())
-        self.setIndexData(triangles.tobytes())
-        self.setBounds(
-            QVector3D(0, float(heights.min()), 0),
-            QVector3D((cols - 1) * step, float(heights.max()), (rows - 1) * step),
-        )
 
 
 class ImageTexture(QQuick3DTextureData):
@@ -557,7 +518,7 @@ class MapViewer3D(QQuickView):
         self.resize(1200, 900)
 
         rows, cols = terrain.heights.shape
-        self._geometry = TerrainGeometry(terrain.heights)
+        self._geometry = TerrainGeometry(terrain_mesh(terrain.heights, COARSE_GRID_SIZE))
         self._texture = ImageTexture(texture)
         self.options = ViewerOptions(
             terrain,

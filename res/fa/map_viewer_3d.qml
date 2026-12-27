@@ -81,6 +81,14 @@ View3D {
         }
     }
 
+    Instantiator {
+        id: decalMaterial
+        active: view.detail !== null
+        delegate: TerrainDecalMaterial {
+            layers: view.detail.gpuLayers
+        }
+    }
+
     Texture {
         id: terrainMap
         textureData: view.terrainTexture
@@ -93,9 +101,16 @@ View3D {
 
         Model {
             id: terrain
-            geometry: view.terrainGeometry
+            // every height of the map with the GPU's detail
+            geometry: view.gpuDetail ? view.detail.gpuLayers.geometry : view.terrainGeometry
             pickable: true
             materials: view.gpuDetail ? detailMaterial.object : plainMaterial
+        }
+
+        Model {
+            visible: view.gpuDetail && view.detail.gpuLayers.hasDecals
+            geometry: view.detail !== null ? view.detail.gpuLayers.decalGeometry : null
+            materials: decalMaterial.object
         }
 
         Model {

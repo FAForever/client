@@ -13,6 +13,10 @@ from src.fa.maps_.scmap import NORMALS_DECAL
 from src.fa.maps_.scmap import Decal
 from src.fa.maps_.scmap import Surface
 from src.fa.maps_.scmap import Water
+from src.fa.maps_.terrainmesh import FINE_GRID_SIZE
+from src.fa.maps_.terrainmesh import TerrainMesh
+from src.fa.maps_.terrainmesh import grid_triangles
+from src.fa.maps_.terrainmesh import terrain_mesh
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +32,9 @@ CUBEMAP_UP = 2
 SKY_FRESNEL = 0.08
 # the largest mipmap level of strata given to the GPU
 GPU_STRATUM_SIZE = 1024
+DECAL_TILE_SIZE = 512
+MIN_DECAL_TILE_SIZE = 64
+MAX_DECAL_ATLAS_SIZE = 4096
 
 
 class Detail(IntEnum):
@@ -91,10 +98,10 @@ def _box_downsample(array: np.ndarray, rows: int, cols: int) -> np.ndarray:
 
 
 def bake_relief(
-        heights: np.ndarray,
-        sun: tuple[float, float, float],
-        preview: np.ndarray,
-        size: int,
+    heights: np.ndarray,
+    sun: tuple[float, float, float],
+    preview: np.ndarray,
+    size: int,
 ) -> np.ndarray:
     """The preview with the relief its resolution misses, shaded like the map's sun."""
     rows, cols = texture_shape(heights, size)
@@ -152,13 +159,13 @@ def _tile(texture: np.ndarray, size: int) -> np.ndarray:
 
 
 def bake_surface(
-        heights: np.ndarray,
-        surface: Surface,
-        files: GameFiles,
-        size: int,
-        decals: bool,
-        fallback: np.ndarray,
-        cancelled: Callable[[], bool] = lambda: False,
+    heights: np.ndarray,
+    surface: Surface,
+    files: GameFiles,
+    size: int,
+    decals: bool,
+    fallback: np.ndarray,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> np.ndarray | None:
     """
     The terrain's texture layers with the game's lighting, optionally with decals,
@@ -211,7 +218,8 @@ def bake_surface(
             _blend(color, upper[..., :3], upper[..., 3:] / 255)
         albedo[chunk] = _to_bytes(color)
 
-    details = _bake_details(heights, surface, textures, rows, cols, decals, cancelled)
+    kinds = (ALBEDO_DECAL, NORMALS_DECAL) if decals else ()
+    details = _bake_details(heights, surface, textures, rows, cols, kinds, cancelled)
     if details is None:
         return None
     overlay, slopes, water_colors = details
@@ -243,6 +251,13 @@ def bake_surface(
     return out
 
 
+class DecalLayer(NamedTuple):
+    """The colour decals' textures in one atlas, and a mesh of the terrain under each."""
+    atlas: np.ndarray
+    vertices: np.ndarray
+    indices: np.ndarray
+
+
 class SurfaceLayers(NamedTuple):
     """What the GPU blends the terrain from, as RGBA arrays."""
     # full sized textures of the strata, None if missing, with how many units each repeats
@@ -250,8 +265,8 @@ class SurfaceLayers(NamedTuple):
     scales: list[float]
     # with the weights of missing or unused strata cleared
     masks: tuple[np.ndarray, np.ndarray]
-    # decals premultiplied by how much they cover
-    decals: np.ndarray
+    mesh: TerrainMesh
+    decals: DecalLayer | None
     # normal in RGB, how deep under water in A, from the surface (0) to the abyss
     normals: np.ndarray
     ramp: np.ndarray | None
@@ -262,15 +277,15 @@ class SurfaceLayers(NamedTuple):
 
 
 def bake_layers(
-        heights: np.ndarray,
-        surface: Surface,
-        files: GameFiles,
-        size: int,
-        fallback: np.ndarray,
-        cancelled: Callable[[], bool] = lambda: False,
+    heights: np.ndarray,
+    surface: Surface,
+    files: GameFiles,
+    size: int,
+    fallback: np.ndarray,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> SurfaceLayers | None:
     """
-    The strata at full resolution and decals and normals at size, for the GPU to blend,
+    The strata at full resolution, colour decals for the GPU to draw and normals at size,
     or None if cancelled. fallback, stretched over the map, stands in for a missing lowest layer.
     """
     rows, cols = texture_shape(heights, size)
@@ -290,11 +305,14 @@ def bake_layers(
         if texture is None:
             masks[i // 4][..., i % 4] = 0
 
-    details = _bake_details(heights, surface, textures, rows, cols, True, cancelled)
+    details = _bake_details(heights, surface, textures, rows, cols, (NORMALS_DECAL,), cancelled)
     if details is None:
         return None
-    overlay, slopes, water_colors = details
-    assert overlay is not None
+    _, slopes, water_colors = details
+    mesh = terrain_mesh(heights, FINE_GRID_SIZE)
+    decals = _decal_layer(surface, textures, heights, mesh.step)
+    if cancelled():
+        return None
     normals = np.empty((rows, cols, 4), np.uint8)
     height_rows = _axis(rows, heights.shape[0], False)
     height_cols = _axis(cols, heights.shape[1], False)
@@ -314,8 +332,79 @@ def bake_layers(
     map_size = float(heights.shape[1] - 1), float(heights.shape[0] - 1)
     ramp, sky = water_colors if water_colors is not None else (None, np.zeros(3, np.float32))
     return SurfaceLayers(
-        strata, scales, masks, overlay, normals, ramp, tuple(sky.tolist()), surface, map_size,
+        strata, scales, masks, mesh, decals, normals, ramp, tuple(sky.tolist()), surface,
+        map_size,
     )
+
+
+def _decal_layer(
+    surface: Surface,
+    textures: _Textures,
+    heights: np.ndarray,
+    step: int,
+) -> DecalLayer | None:
+    """
+    The colour decals, each over the vertices of the terrain mesh under it, so that
+    they lie exactly on it, in the order they are drawn.
+    """
+    decals = [
+        decal for decal in surface.decals
+        if decal.kind == ALBEDO_DECAL and decal.textures and decal.scale[0] > 0
+        and decal.scale[2] > 0
+    ]
+    paths = list(dict.fromkeys(decal.textures[0].lower() for decal in decals))
+    if not paths:
+        return None
+    per_row = math.ceil(math.sqrt(len(paths)))
+    tile = DECAL_TILE_SIZE
+    while tile > MIN_DECAL_TILE_SIZE and per_row * tile > MAX_DECAL_ATLAS_SIZE:
+        tile //= 2
+    side = per_row * tile
+    atlas = np.zeros((math.ceil(len(paths) / per_row) * tile, side, 4), np.uint8)
+    rects = {}
+    for i, path in enumerate(paths):
+        if (texture := textures.get(path, tile, tile)) is None:
+            continue
+        top, left = i // per_row * tile, i % per_row * tile
+        atlas[top:top + tile, left:left + tile] = _to_bytes(_tile(texture, tile))
+        # inset by half a texel, so a tile's edge doesn't take its neighbour's
+        height = len(atlas)
+        rects[path] = (
+            (left + 0.5) / side, (top + 0.5) / height, (tile - 1) / side, (tile - 1) / height,
+        )
+
+    grid = heights[::step, ::step]
+    rows, cols = grid.shape
+    vertices, indices, count = [], [], 0
+    for decal in decals:
+        if (rect := rects.get(decal.textures[0].lower())) is None:
+            continue
+        frame = _decal_frame(decal)
+        reach = np.array((*rect, decal.cut_off, decal.near_cut_off), np.float32)
+        left, top, right, bottom = (value / step for value in frame.bounds)
+        i0, i1 = max(0, math.floor(left)), min(cols - 1, math.ceil(right))
+        j0, j1 = max(0, math.floor(top)), min(rows - 1, math.ceil(bottom))
+        if i0 >= i1 or j0 >= j1:
+            continue
+        xs = np.arange(i0, i1 + 1, dtype=np.float32) * step
+        zs = np.arange(j0, j1 + 1, dtype=np.float32) * step
+        local_x, local_z = frame.local(xs, zs)
+        shape = local_x.shape
+        vertices.append(
+            np.column_stack((
+                np.broadcast_to(xs[None, :], shape).ravel(),
+                grid[j0:j1 + 1, i0:i1 + 1].ravel(),
+                np.broadcast_to(zs[:, None], shape).ravel(),
+                (local_x / frame.width).ravel(),
+                (local_z / frame.depth).ravel(),
+                np.broadcast_to(reach, (local_x.size, 6)),
+            )).astype(np.float32),
+        )
+        indices.append(grid_triangles(*shape, count))
+        count += local_x.size
+    if not vertices:
+        return None
+    return DecalLayer(atlas, np.concatenate(vertices), np.concatenate(indices))
 
 
 def _is_xp(surface: Surface) -> bool:
@@ -323,17 +412,17 @@ def _is_xp(surface: Surface) -> bool:
 
 
 def _bake_details(
-        heights: np.ndarray,
-        surface: Surface,
-        textures: _Textures,
-        rows: int,
-        cols: int,
-        decals: bool,
-        cancelled: Callable[[], bool],
+    heights: np.ndarray,
+    surface: Surface,
+    textures: _Textures,
+    rows: int,
+    cols: int,
+    kinds: tuple[int, ...],
+    cancelled: Callable[[], bool],
 ) -> tuple[np.ndarray | None, np.ndarray, tuple[np.ndarray, np.ndarray] | None] | None:
     """
-    Decals premultiplied by coverage if wanted, normals as slopes,
-    and the water's ramp and what it reflects.
+    Colour decals premultiplied by coverage if among kinds, normals as slopes with
+    normals decals if among kinds, and the water's ramp and what it reflects.
     """
     pixels_per_unit = cols / (heights.shape[1] - 1)
     corner_slopes = _slopes(heights)
@@ -343,13 +432,12 @@ def _bake_details(
     for start in range(0, rows, CHUNK_ROWS):
         chunk = slice(start, start + CHUNK_ROWS)
         slopes[chunk] = _resample(corner_slopes, slope_rows.part(chunk), slope_cols)
-    overlay = np.zeros((rows, cols, 4), np.uint8) if decals else None
-    if overlay is not None:
-        for decal in surface.decals:
-            if cancelled():
-                return None
-            if decal.kind in (ALBEDO_DECAL, NORMALS_DECAL) and decal.textures:
-                _draw_decal(decal, textures, overlay, slopes, pixels_per_unit)
+    overlay = np.zeros((rows, cols, 4), np.uint8) if ALBEDO_DECAL in kinds else None
+    for decal in surface.decals:
+        if cancelled():
+            return None
+        if decal.kind in kinds and decal.textures:
+            _draw_decal(decal, textures, overlay, slopes, pixels_per_unit)
     if (water := surface.water) is None:
         return overlay, slopes, None
     texture = textures.get(water.ramp, WATER_RAMP_WIDTH, 1)
@@ -366,11 +454,11 @@ def sky_amount(water: Water) -> float:
 
 
 def _under_water(
-        color: np.ndarray,
-        depth: np.ndarray,
-        water: Water,
-        ramp: np.ndarray,
-        sky: np.ndarray,
+    color: np.ndarray,
+    depth: np.ndarray,
+    water: Water,
+    ramp: np.ndarray,
+    sky: np.ndarray,
 ) -> np.ndarray:
     """
     Terrain colors under water as the game shows them from above: tinted by the
@@ -410,10 +498,37 @@ def _blend(color: np.ndarray, layer: np.ndarray, weight: np.ndarray) -> None:
     color += layer
 
 
+class _DecalFrame(NamedTuple):
+    x0: float
+    z0: float
+    width: float
+    depth: float
+    cos: float
+    sin: float
+    bounds: tuple[float, float, float, float]
+
+    def local(self, xs: np.ndarray, zs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The decal's own (x, z) of world points xs along a row and zs along a column."""
+        dx, dz = xs[None, :] - self.x0, zs[:, None] - self.z0
+        return dx * self.cos - dz * self.sin, dx * self.sin + dz * self.cos
+
+
+def _decal_frame(decal: Decal) -> _DecalFrame:
+    width, _, depth = decal.scale
+    x0, _, z0 = decal.position
+    angle = -decal.rotation[1]
+    cos, sin = math.cos(angle), math.sin(angle)
+    corners = [
+        (x0 + x * cos + z * sin, z0 - x * sin + z * cos) for x in (0, width) for z in (0, depth)
+    ]
+    xs, zs = [x for x, _ in corners], [z for _, z in corners]
+    return _DecalFrame(x0, z0, width, depth, cos, sin, (min(xs), min(zs), max(xs), max(zs)))
+
+
 def _draw_decal(
         decal: Decal,
         textures: _Textures,
-        overlay: np.ndarray,
+        overlay: np.ndarray | None,
         slopes: np.ndarray,
         pixels_per_unit: float,
 ) -> None:
@@ -423,18 +538,13 @@ def _draw_decal(
     texture = textures.get(decal.textures[0], width * pixels_per_unit, depth * pixels_per_unit)
     if texture is None:
         return
-    x0, _, z0 = decal.position
-    angle = -decal.rotation[1]
-    cos, sin = math.cos(angle), math.sin(angle)
-    # local (x, z) lies at world (x cos + z sin, -x sin + z cos) from the decal's corner
-    corners = [
-        (x0 + x * cos + z * sin, z0 - x * sin + z * cos) for x in (0, width) for z in (0, depth)
-    ]
-    rows, cols = overlay.shape[:2]
-    left = max(0, math.floor(min(x for x, _ in corners) * pixels_per_unit))
-    right = min(cols, math.ceil(max(x for x, _ in corners) * pixels_per_unit))
-    top = max(0, math.floor(min(z for _, z in corners) * pixels_per_unit))
-    bottom = min(rows, math.ceil(max(z for _, z in corners) * pixels_per_unit))
+    frame = _decal_frame(decal)
+    x0, z0, cos, sin = frame.x0, frame.z0, frame.cos, frame.sin
+    rows, cols = slopes.shape[:2]
+    left = max(0, math.floor(frame.bounds[0] * pixels_per_unit))
+    right = min(cols, math.ceil(frame.bounds[2] * pixels_per_unit))
+    top = max(0, math.floor(frame.bounds[1] * pixels_per_unit))
+    bottom = min(rows, math.ceil(frame.bounds[3] * pixels_per_unit))
     if left >= right or top >= bottom:
         return
     xs = (np.arange(left, right, dtype=np.float32) + 0.5) / pixels_per_unit - x0
@@ -458,14 +568,14 @@ def _draw_decal(
         rows_in, cols_in = np.nonzero(inside)
         rows_in += start
         cols_in += left
-        if decal.kind == ALBEDO_DECAL:
+        if decal.kind == ALBEDO_DECAL and overlay is not None:
             # over the decals so far: lerping towards an opaque decal keeps them premultiplied
             alpha = texel[:, 3:] / 255
             covered = texel.copy()
             covered[:, 3:] = 255
             current = overlay[rows_in, cols_in].astype(np.float32)
             overlay[rows_in, cols_in] = _to_bytes(current + (covered - current) * alpha)
-        else:
+        elif decal.kind == NORMALS_DECAL:
             # x in alpha, z in green, how much of it replaces the terrain's normal in red
             normal_x = texel[:, 3] / 127.5 - 1
             normal_z = texel[:, 1] / 127.5 - 1

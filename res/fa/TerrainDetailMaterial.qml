@@ -111,15 +111,6 @@ CustomMaterial {
             mipFilter: Texture.Linear
         }
     }
-    property TextureInput decals: TextureInput {
-        texture: Texture {
-            textureData: material.layers.decals
-            tilingModeHorizontal: Texture.ClampToEdge
-            tilingModeVertical: Texture.ClampToEdge
-            generateMipmaps: true
-            mipFilter: Texture.Linear
-        }
-    }
     property TextureInput normals: TextureInput {
         texture: Texture {
             textureData: material.layers.normals

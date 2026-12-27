@@ -1,4 +1,4 @@
-// the game's terrain shader: strata blended by the masks, then decals and lighting, then water
+// the game's terrain shader: strata blended by the masks, lit, then water; decals are drawn over it
 VARYING vec2 mapPos;
 
 void MAIN()
@@ -18,10 +18,6 @@ void MAIN()
     albedo = mix(albedo, texture(stratum8, mapPos / scale8).rgb, high.a);
     vec4 upper = texture(stratum9, mapPos / scale9);
     albedo = mix(albedo, upper.rgb, upper.a);
-
-    // premultiplied by how much they cover
-    vec4 decal = texture(decals, uv);
-    albedo = albedo * (1.0 - decal.a) + decal.rgb;
 
     vec4 normalDepth = texture(normals, uv);
     vec3 normal = normalize(normalDepth.rgb * 2.0 - 1.0);
