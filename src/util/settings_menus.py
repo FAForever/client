@@ -29,6 +29,7 @@ from src.client_import.importer import DataImporter
 from src.client_import.page import ClientImportPage
 from src.config import Settings
 from src.connectivity.IceAdapterProcess import IceAdapterProcess
+from src.fa.maps_.previewdialog import OPEN_3D_SETTING
 from src.fa.path import validate_game_path
 from src.fa.path import validate_path
 from src.notifications.ns_settings import NsSettings
@@ -273,6 +274,7 @@ class OptionsDialog(FormClass, BaseClass):
         self.checkAutoUpdateMods.toggled.connect(self.enable_apply_button)
         self.checkAutoUpdateMap.toggled.connect(self.enable_apply_button)
         self.checkAutoGenerateMaps.toggled.connect(self.enable_apply_button)
+        self.comboMapPreview.currentIndexChanged.connect(self.enable_apply_button)
         self.checkAutoDeleteGeneratedMaps.toggled.connect(self.enable_apply_button)
 
         self.notificationsBox.toggled.connect(self.enable_apply_button)
@@ -303,6 +305,8 @@ class OptionsDialog(FormClass, BaseClass):
         self.comboStyle.addItems(QStyleFactory.keys())
         self.comboColorScheme.addItems(map(str, util.THEME.listThemes()))
         self.comboUpdateChannel.addItems(item.name for item in UpdateChannel)
+        self.comboMapPreview.addItem("2D preview", False)
+        self.comboMapPreview.addItem("3D view", True)
 
         levels = logging.getLevelNamesMapping()
         for name, level in sorted(levels.items(), key=itemgetter(1), reverse=True):
@@ -424,6 +428,9 @@ class OptionsDialog(FormClass, BaseClass):
         )
         self.checkAutoDeleteGeneratedMaps.setChecked(
             Settings.get("maps/autodelete_generated", True, type=bool),
+        )
+        self.comboMapPreview.setCurrentIndex(
+            self.comboMapPreview.findData(Settings.get(OPEN_3D_SETTING, False, type=bool)),
         )
 
     def load_notifications_options(self) -> None:
@@ -566,6 +573,7 @@ class OptionsDialog(FormClass, BaseClass):
         Settings.set("mods/autodownload", self.checkAutoDownloadMods.isChecked())
         Settings.set("mods/autoupdate", self.checkAutoUpdateMods.isChecked())
         Settings.set("mapGenerator/autostart", self.checkAutoGenerateMaps.isChecked())
+        Settings.set(OPEN_3D_SETTING, self.comboMapPreview.currentData())
 
         if (vault_path := self.editVaultPath.text().strip()) and vault_path != util.VAULTS_BASE_DIR:
             util.change_vaults_base_dir(vault_path)

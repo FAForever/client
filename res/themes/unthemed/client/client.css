@@ -527,6 +527,14 @@ QLabel#replayEventTime
     border-radius: 4px;
 }
 
+QLabel#mapReadout
+{
+    padding: 3px 6px;
+    border-radius: 4px;
+    background: palette(window);
+    color: palette(window-text);
+}
+
 QLabel#vetoOverlay
 {
     font-size: 12pt;
