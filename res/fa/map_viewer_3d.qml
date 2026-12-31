@@ -10,6 +10,8 @@ View3D {
     // showAxes, heightScale and the lattice built for that scale
     required property QtObject options
     property QtObject props: null
+    property QtObject propModels: null
+    readonly property bool propModelsShown: propModels !== null && propModels.ready
     property QtObject detail: null
     readonly property bool gameLighting: detail !== null && detail.gameLighting
     readonly property bool gpuDetail: detail !== null && detail.gpuShown
@@ -138,12 +140,31 @@ View3D {
 
         Model {
             id: propMarkers
-            visible: view.props !== null && view.options.showProps
+            visible: view.props !== null && view.options.showProps && !view.propModelsShown
             geometry: view.props !== null ? view.props.geometry : null
             pickable: true
             materials: PrincipledMaterial {
                 lighting: PrincipledMaterial.NoLighting
                 vertexColorsEnabled: true
+            }
+        }
+    }
+
+    Repeater3D {
+        model: view.propModelsShown ? view.propModels.models : []
+
+        Model {
+            required property var modelData
+
+            visible: view.options.showProps
+            geometry: modelData.geometry
+            instancing: FileInstancing { source: modelData.instances }
+            instancingLodMin: modelData.nearest
+            instancingLodMax: modelData.farthest
+            materials: PropMaterial {
+                layer: view.propModels
+                entry: modelData
+                heightScale: view.heightScale
             }
         }
     }
@@ -286,6 +307,22 @@ View3D {
         onHoveredChanged: view.updateReadout()
     }
 
+    function propAt(x, y, near) {
+        if (!view.options.showProps)
+            return null
+        if (view.propModelsShown)
+            return view.propModels.propAt(
+                near, view.mapTo3DScene(Qt.vector3d(x, y, 100)), view.heightScale)
+        const result = view.pick(x, y)
+        if (result.objectHit !== propMarkers)
+            return null
+        const position = result.scenePosition
+        return {
+            distance: result.distance, x: position.x, z: position.z,
+            text: view.props.nameAt(position.x, position.z),
+        }
+    }
+
     function updateReadout() {
         if (view.hoveredText !== "") {
             readout.text = view.hoveredText
@@ -298,13 +335,11 @@ View3D {
         const x = hover.point.position.x, y = hover.point.position.y
         const near = view.mapTo3DScene(Qt.vector3d(x, y, 0))
         const ground = view.options.terrainPoint(near, view.mapTo3DScene(Qt.vector3d(x, y, 100)))
-        const prop = view.pick(x, y)
+        const prop = propAt(x, y, near)
         const groundDistance = !ground ? Infinity : camera.scenePosition.minus(
             Qt.vector3d(ground.x, ground.y * view.heightScale, ground.z)).length()
-        if (prop.objectHit === propMarkers && prop.distance <= groundDistance) {
-            const position = prop.scenePosition
-            readout.text = `x ${position.x.toFixed(0)}   z ${position.z.toFixed(0)}   `
-                + view.props.nameAt(position.x, position.z)
+        if (prop && prop.distance <= groundDistance) {
+            readout.text = `x ${prop.x.toFixed(0)}   z ${prop.z.toFixed(0)}   ${prop.text}`
             return
         }
         if (!ground) {

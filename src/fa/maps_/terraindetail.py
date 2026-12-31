@@ -58,7 +58,7 @@ DETAIL_NAMES = {
     Detail.GPU: "Full detail (GPU)",
 }
 
-_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="map-texture")
+bake_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="map-texture")
 
 
 def array_image(array: np.ndarray) -> QImage:
@@ -360,7 +360,7 @@ class TerrainSource:
         self._surface: Surface | None = None
         self._textures: TextureCache = {}
 
-    def _read_surface(self) -> Surface:
+    def surface(self) -> Surface:
         if self._surface is None:
             self._surface = read_surface(self._scmap)
         return self._surface
@@ -368,6 +368,9 @@ class TerrainSource:
     @property
     def textures_available(self) -> bool:
         return bool(self._archives)
+
+    def files(self) -> GameFiles:
+        return GameFiles(os.path.dirname(self._scmap), self._archives)
 
     def bake(
         self,
@@ -378,9 +381,9 @@ class TerrainSource:
         if detail == Detail.RELIEF:
             terrain = self._terrain
             return bake_relief(terrain.heights, terrain.sun_direction, self._plain, size)
-        files = GameFiles(os.path.dirname(self._scmap), self._archives)
+        files = self.files()
         try:
-            surface = self._read_surface()
+            surface = self.surface()
             if detail == Detail.GPU:
                 layers = bake_layers(
                     self._terrain.heights, surface, files, size, self._plain, cancelled,
@@ -395,9 +398,9 @@ class TerrainSource:
             files.close()
 
     def bake_decals(self, size: int, cancelled: Callable[[], bool]) -> GpuDecals | None:
-        files = GameFiles(os.path.dirname(self._scmap), self._archives)
+        files = self.files()
         try:
-            surface = self._read_surface()
+            surface = self.surface()
             decals = bake_decals(
                 self._terrain.heights, surface, files, size, cancelled, self._textures,
             )
@@ -476,7 +479,7 @@ class DetailOptions(QObject):
         apply: Callable[[Any], None],
     ) -> None:
         generation = self._generation
-        self._future = _executor.submit(work, lambda: generation != self._generation)
+        self._future = bake_executor.submit(work, lambda: generation != self._generation)
         self._apply = apply
         self._started = time.perf_counter()
         self._timer.start()

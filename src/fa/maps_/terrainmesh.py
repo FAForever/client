@@ -9,6 +9,7 @@ lazy import numpy as np
 COARSE_GRID_SIZE = 257
 FINE_GRID_SIZE = 1025
 DECAL_VERTEX_FLOATS = 5
+PROP_VERTEX_FLOATS = 8
 
 
 class TerrainMesh(NamedTuple):
@@ -115,3 +116,17 @@ class DecalGeometry(_MeshGeometry):
         self.addAttribute(attribute.Semantic.IndexSemantic, 0, attribute.ComponentType.U32Type)
         if mesh is not None:
             self.set_mesh(mesh)
+
+
+class PropGeometry(_MeshGeometry):
+    def __init__(self, mesh: MeshBytes) -> None:
+        super().__init__()
+        attribute = QQuick3DGeometry.Attribute
+        f32 = attribute.ComponentType.F32Type
+        self.setPrimitiveType(QQuick3DGeometry.PrimitiveType.Triangles)
+        self.setStride(PROP_VERTEX_FLOATS * 4)
+        self.addAttribute(attribute.Semantic.PositionSemantic, 0, f32)
+        self.addAttribute(attribute.Semantic.NormalSemantic, 12, f32)
+        self.addAttribute(attribute.Semantic.TexCoord0Semantic, 24, f32)
+        self.addAttribute(attribute.Semantic.IndexSemantic, 0, attribute.ComponentType.U32Type)
+        self.set_mesh(mesh)

@@ -35,7 +35,10 @@ from src import config
 from src import util
 from src.fa.maps_.heightmap import Terrain
 from src.fa.maps_.previewdialog import FROM_WATER_SETTING
+from src.fa.maps_.propmodels import PropModelLayer
 from src.fa.maps_.props import MapProp
+from src.fa.maps_.props import prop_kind
+from src.fa.maps_.props import prop_name
 from src.fa.maps_.terraindetail import DEFAULT_TEXTURE_SIZE
 from src.fa.maps_.terraindetail import DetailOptions
 from src.fa.maps_.terraindetail import TerrainSource
@@ -111,19 +114,6 @@ class ColoredTrianglesGeometry(QQuick3DGeometry):
         self.addAttribute(attribute.Semantic.ColorSemantic, 12, f32)
         self.setVertexData(data.tobytes())
         self.setBounds(QVector3D(*positions.min(axis=0)), QVector3D(*positions.max(axis=0)))
-
-
-def prop_kind(blueprint: str) -> str:
-    folder, name = blueprint.lower().split("/")[-2:]
-    if "/trees/" in blueprint.lower() or folder == "logs":
-        return "tree"
-    if "rock" in folder or "rock" in name:
-        return "rock"
-    return "other"
-
-
-def prop_name(blueprint: str) -> str:
-    return os.path.basename(blueprint).lower().removesuffix(".bp").removesuffix("_prop")
 
 
 class PropMarkers(QObject):
@@ -603,6 +593,9 @@ class MapViewer3D(QQuickView):
             self,
         )
         self.props = PropMarkers(props, terrain.heights, self) if props else None
+        self.prop_models = None
+        if props and source is not None and source.textures_available:
+            self.prop_models = PropModelLayer(props, source, self)
         self.detail = None
         if source is not None:
             self.detail = DetailOptions(
@@ -626,6 +619,8 @@ class MapViewer3D(QQuickView):
         }
         if self.props is not None:
             initial_properties["props"] = self.props
+        if self.prop_models is not None:
+            initial_properties["propModels"] = self.prop_models
         if self.detail is not None:
             initial_properties["detail"] = self.detail
         self.setInitialProperties(initial_properties)
@@ -639,6 +634,8 @@ class MapViewer3D(QQuickView):
         self.closing.connect(self.save_settings)
         if self.detail is not None:
             self.closing.connect(self.detail.cancel)
+        if self.prop_models is not None:
+            self.closing.connect(self.prop_models.cancel)
         self.destroyed.connect(_release_after_destruction)
 
     def log_warnings(self, warnings: list[QQmlError]) -> None:
