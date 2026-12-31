@@ -102,9 +102,16 @@ View3D {
         scale: Qt.vector3d(1, view.heightScale, 1)
 
         Model {
+            visible: !view.gpuDetail
+            geometry: view.terrainGeometry
+            materials: plainMaterial
+        }
+
+        Model {
             // every height of the map with the GPU's detail
-            geometry: view.gpuDetail ? view.detail.gpuLayers.geometry : view.terrainGeometry
-            materials: view.gpuDetail ? detailMaterial.object : plainMaterial
+            visible: view.gpuDetail
+            geometry: view.detail !== null ? view.detail.gpuLayers.geometry : null
+            materials: detailMaterial.object
         }
 
         Model {

@@ -36,6 +36,7 @@ from src.fa.maps_.terraindetail import GpuLayers
 from src.fa.maps_.terraindetail import TerrainSource
 from src.fa.maps_.terraindetail import gpu_base
 from src.fa.maps_.terraindetail import gpu_decals
+from src.fa.maps_.terraindetail import image_array
 from src.fa.maps_.viewer3d import DETAIL_SETTING
 from src.fa.maps_.viewer3d import MapViewer3D
 
@@ -572,6 +573,30 @@ def test_viewer_renders_gpu_detail(application, qtbot, qtlog, mocker, tmp_path):
     viewer.deleteLater()
 
 
+def test_viewer_shows_terrain_after_gpu_detail(application, qtbot, mocker, tmp_path):
+    def setting(key, default=None, type=str):
+        return Detail.GPU if key == DETAIL_SETTING else default
+
+    mocker.patch.object(config.Settings, "get", side_effect=setting)
+    mocker.patch.object(config.Settings, "set")
+    z, x = np.mgrid[0:257, 0:257]
+    heights = (40 * np.sin(x / 20) * np.cos(z / 30)).astype(np.float32)
+    terrain = Terrain(heights, 0.0, (0, 1, 0))
+    source = map_source(MapFolder(tmp_path), mocker, terrain)
+    viewer = MapViewer3D(terrain, source.preview, None, None, None, source)
+    viewer.show()
+    qtbot.waitUntil(lambda: viewer.detail.gpuShown and not viewer.detail.baking, timeout=20000)
+    qtbot.wait(1000)
+    viewer.detail.detail = Detail.TEXTURES
+    qtbot.waitUntil(lambda: not viewer.detail.gpuShown and not viewer.detail.baking, timeout=20000)
+    qtbot.wait(1000)
+    image = image_array(viewer.grabWindow()).astype(int)
+    background = np.abs(image[..., :3] - 30).sum(axis=2) < 12
+    assert background.mean() < 0.85
+    viewer.close()
+    viewer.deleteLater()
+
+
 def test_new_texture_size_fills_the_same_texture(application, qtbot, mocker):
     def setting(key, default=None, type=str):
         return Detail.TEXTURES if key == DETAIL_SETTING else default
@@ -612,14 +637,14 @@ def test_gpu_layers_keep_their_objects(application, tmp_path):
     assert not layers.hasDecals and layers.mapSize.x() == 1
 
 
-def map_source(folder: MapFolder, mocker) -> TerrainSource:
+def map_source(folder: MapFolder, mocker, terrain: Terrain | None = None) -> TerrainSource:
     archive = folder.dir.parent / "env.nx2"
     zipfile.ZipFile(archive, "w").close()
     mocker.patch("src.fa.maps_.terraindetail.game_archives", return_value=[str(archive)])
     strata = [(folder.texture("lower.dds", solid(GRAY)), 4.0)] + [("", 4.0)] * 9
     scmap = folder.dir / "test.scmap"
     scmap.write_bytes(scmap_bytes(60, strata, [red_decal(folder)], (solid(RED, 2),) * 2, False))
-    return TerrainSource(str(scmap), Terrain(FLAT, 1.0, (0, 1, 0)))
+    return TerrainSource(str(scmap), terrain or Terrain(FLAT, 1.0, (0, 1, 0)))
 
 
 def test_terrain_source_decodes_each_texture_once(tmp_path, mocker):
