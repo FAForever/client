@@ -3,11 +3,9 @@ import os
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QAbstractItemView
-from PyQt6.QtWidgets import QButtonGroup
 from PyQt6.QtWidgets import QHBoxLayout
 from PyQt6.QtWidgets import QHeaderView
 from PyQt6.QtWidgets import QLabel
-from PyQt6.QtWidgets import QRadioButton
 from PyQt6.QtWidgets import QTableWidget
 from PyQt6.QtWidgets import QTableWidgetItem
 from PyQt6.QtWidgets import QTabWidget
@@ -21,6 +19,7 @@ from src.replays.replaydetails.tabs.buildorder import unit_label
 from src.replays.replaydetails.tabs.gamestats_types import PlayerGameStats
 from src.replays.replaydetails.tabs.gamesummary import Bar
 from src.replays.replaydetails.tabs.gamesummary import BarChart
+from src.replays.replaydetails.tabs.gamesummary import RadioPanel
 from src.replays.replaydetails.tabs.gamesummary import Rows
 from src.replays.replaydetails.tabs.gamesummary import Teams
 from src.replays.replaydetails.tabs.gamesummary import highlight_row
@@ -71,16 +70,8 @@ class CategoryCharts(QWidget):
             if index:
                 chart.plot.setXLink(self.charts["built"].plot)
 
-        panel = QWidget()
-        panel.setObjectName("overview_widget")
-        panel_layout = QVBoxLayout(panel)
-        self.buttons = QButtonGroup(self)
-        for category in (ALL_UNITS, ALL_MASS, *CATEGORIES):
-            button = QRadioButton(category)
-            button.setChecked(category == ALL_UNITS)
-            self.buttons.addButton(button)
-            panel_layout.addWidget(button)
-        panel_layout.addStretch()
+        panel = RadioPanel((ALL_UNITS, ALL_MASS, *CATEGORIES))
+        self.buttons = panel.buttons
         self.buttons.buttonClicked.connect(self.update_charts)
         layout.addWidget(panel)
 

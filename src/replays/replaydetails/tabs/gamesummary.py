@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from PyQt6.QtCore import Qt
@@ -6,12 +7,13 @@ from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QResizeEvent
 from PyQt6.QtWidgets import QAbstractItemView
+from PyQt6.QtWidgets import QButtonGroup
 from PyQt6.QtWidgets import QHBoxLayout
 from PyQt6.QtWidgets import QHeaderView
+from PyQt6.QtWidgets import QRadioButton
 from PyQt6.QtWidgets import QSplitter
 from PyQt6.QtWidgets import QTableWidget
 from PyQt6.QtWidgets import QTableWidgetItem
-from PyQt6.QtWidgets import QTabWidget
 from PyQt6.QtWidgets import QToolTip
 from PyQt6.QtWidgets import QVBoxLayout
 from PyQt6.QtWidgets import QWidget
@@ -20,7 +22,6 @@ lazy from pyqtgraph.GraphicsScene.mouseEvents import HoverEvent
 
 from src.qt.graphics.plotstyle import PlotColors
 from src.qt.graphics.plotstyle import apply_colors
-from src.qt.utils import block_signals
 from src.replays.replaydetails.helpers import seconds_to_human
 from src.replays.replaydetails.playerfilter import color_icon
 from src.replays.replaydetails.replayreader import ReplayParser
@@ -392,6 +393,21 @@ class BarChart:
             QToolTip.hideText()
 
 
+class RadioPanel(QWidget):
+    def __init__(self, titles: Iterable[str]) -> None:
+        super().__init__()
+        self.setObjectName("overview_widget")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        layout = QVBoxLayout(self)
+        self.buttons = QButtonGroup(self)
+        for index, title in enumerate(titles):
+            button = QRadioButton(title)
+            button.setChecked(index == 0)
+            self.buttons.addButton(button, index)
+            layout.addWidget(button)
+        layout.addStretch()
+
+
 class SummaryView(QSplitter):
     def __init__(self) -> None:
         super().__init__(Qt.Orientation.Vertical)
@@ -401,19 +417,18 @@ class SummaryView(QSplitter):
 
         self.players_chart = BarChart()
         self.teams_chart = BarChart()
-        self.charts = QWidget()
-        layout = QHBoxLayout(self.charts)
+        charts = QWidget()
+        layout = QHBoxLayout(charts)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.players_chart.plot, 3)
         layout.addWidget(self.teams_chart.plot, 2)
-        self.chart_tabs = QTabWidget()
-        for index, column in enumerate(CHARTED):
-            page = QWidget()
-            QVBoxLayout(page).setContentsMargins(0, 0, 0, 0)
-            self.chart_tabs.addTab(page, column.title)
-            self.chart_tabs.setTabToolTip(index, column.tooltip)
-        self.chart_tabs.currentChanged.connect(self.update_charts)
-        self.addWidget(self.chart_tabs)
+        panel = RadioPanel(column.title for column in CHARTED)
+        self.buttons = panel.buttons
+        for button, column in zip(self.buttons.buttons(), CHARTED):
+            button.setToolTip(column.tooltip)
+        self.buttons.buttonClicked.connect(self.update_charts)
+        layout.addWidget(panel)
+        self.addWidget(charts)
         self.table_fitted = True
 
     def set_stats(self, replay: ReplayParser, stats: list[PlayerGameStats]) -> None:
@@ -438,13 +453,11 @@ class SummaryView(QSplitter):
 
     def on_column_clicked(self, section: int) -> None:
         if section > 0 and COLUMNS[section - 1] in CHARTED:
-            with block_signals(self.chart_tabs) as tabs:
-                tabs.setCurrentIndex(CHARTED.index(COLUMNS[section - 1]))
+            self.buttons.button(CHARTED.index(COLUMNS[section - 1])).setChecked(True)
         self.update_charts()
 
     def update_charts(self) -> None:
-        self.chart_tabs.currentWidget().layout().addWidget(self.charts)
-        column, replay = CHARTED[self.chart_tabs.currentIndex()], self.table.replay
+        column, replay = CHARTED[self.buttons.checkedId()], self.table.replay
         groups = self.table.groups()
 
         def bars(name: str, color: str, totals: Totals) -> list[Bar]:
