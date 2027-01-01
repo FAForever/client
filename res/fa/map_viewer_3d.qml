@@ -147,7 +147,7 @@ View3D {
 
         Model {
             id: propMarkers
-            visible: view.props !== null && view.options.showProps && !view.propModelsShown
+            visible: view.props !== null && view.options.showProps && !view.props.empty
             geometry: view.props !== null ? view.props.geometry : null
             pickable: true
             materials: PrincipledMaterial {
@@ -317,17 +317,22 @@ View3D {
     function propAt(x, y, near) {
         if (!view.options.showProps)
             return null
-        if (view.propModelsShown)
-            return view.propModels.propAt(
-                near, view.mapTo3DScene(Qt.vector3d(x, y, 100)), view.heightScale)
+        let found = null
         const result = view.pick(x, y)
-        if (result.objectHit !== propMarkers)
-            return null
-        const position = result.scenePosition
-        return {
-            distance: result.distance, x: position.x, z: position.z,
-            text: view.props.nameAt(position.x, position.z),
+        if (result.objectHit === propMarkers) {
+            const position = result.scenePosition
+            found = {
+                distance: result.distance, x: position.x, z: position.z,
+                text: view.props.nameAt(position.x, position.z),
+            }
         }
+        if (view.propModelsShown) {
+            const model = view.propModels.propAt(
+                near, view.mapTo3DScene(Qt.vector3d(x, y, 100)), view.heightScale)
+            if (model && (!found || model.distance < found.distance))
+                found = model
+        }
+        return found
     }
 
     function updateReadout() {

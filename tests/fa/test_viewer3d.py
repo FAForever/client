@@ -367,6 +367,8 @@ def test_prop_markers(application):
     assert markers.nameAt(4.0, 4.05) == "rock: rock01"
     assert markers.nameAt(12.0, 8.0) == "tree: pine06_groupa"
     assert markers.nameAt(8.0, 15.0) == ""
+    markers.set_props([])
+    assert markers.empty and not markers.geometry.vertexData() and markers.nameAt(4.0, 4.0) == ""
 
 
 def test_map_viewer_loads_with_props(application, settings, caplog):

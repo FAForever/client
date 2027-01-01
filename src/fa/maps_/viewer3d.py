@@ -102,38 +102,52 @@ class LinesGeometry(QQuick3DGeometry):
 
 
 class ColoredTrianglesGeometry(QQuick3DGeometry):
-    def __init__(self, vertices: np.ndarray, colors: np.ndarray) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        positions = vertices.astype(np.float32).reshape(-1, 3)
-        data = np.hstack((positions, colors.astype(np.float32).reshape(-1, 4)))
         attribute = QQuick3DGeometry.Attribute
         f32 = attribute.ComponentType.F32Type
         self.setPrimitiveType(QQuick3DGeometry.PrimitiveType.Triangles)
-        self.setStride(data.shape[1] * 4)
+        self.setStride(7 * 4)
         self.addAttribute(attribute.Semantic.PositionSemantic, 0, f32)
         self.addAttribute(attribute.Semantic.ColorSemantic, 12, f32)
+
+    def set_triangles(self, vertices: np.ndarray, colors: np.ndarray) -> None:
+        positions = vertices.astype(np.float32).reshape(-1, 3)
+        data = np.hstack((positions, colors.astype(np.float32).reshape(-1, 4)))
         self.setVertexData(data.tobytes())
-        self.setBounds(QVector3D(*positions.min(axis=0)), QVector3D(*positions.max(axis=0)))
+        if len(positions):
+            self.setBounds(QVector3D(*positions.min(axis=0)), QVector3D(*positions.max(axis=0)))
+        self.update()
 
 
 class PropMarkers(QObject):
     """A small pyramid on the terrain for every prop of the map."""
 
+    changed = pyqtSignal()
+
     def __init__(
         self, props: list[MapProp], heights: np.ndarray, parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
-        self._props = props
+        self._heights = heights
         self._radius = (max(heights.shape) - 1) / 400
+        self._geometry = ColoredTrianglesGeometry()
+        self.set_props(props)
+
+    def set_props(self, props: list[MapProp]) -> None:
+        self._props = props
         xs = np.array([prop.x for prop in props], np.float32)
         zs = np.array([prop.z for prop in props], np.float32)
-        rows, cols = heights.shape
-        ys = heights[
+        self._positions = np.column_stack((xs, zs))
+        if not props:
+            self._geometry.set_triangles(np.zeros((0, 3)), np.zeros((0, 4)))
+            self.changed.emit()
+            return
+        rows, cols = self._heights.shape
+        ys = self._heights[
             np.clip(np.rint(zs), 0, rows - 1).astype(int),
             np.clip(np.rint(xs), 0, cols - 1).astype(int),
         ]
-        self._positions = np.column_stack((xs, zs))
-
         s = self._radius
         apex = np.column_stack((xs, ys + 2.5 * s, zs))
         offsets = ((-s, -s), (s, -s), (s, s), (-s, s))
@@ -145,14 +159,21 @@ class PropMarkers(QObject):
         shaded = base[:, None, :] * np.array(PROP_FACE_SHADES, np.float32)[None, :, None]
         colors = np.concatenate((shaded, np.ones((*shaded.shape[:2], 1), np.float32)), axis=2)
         colors = np.repeat(colors[:, :, None, :], 3, axis=2)
-        self._geometry = ColoredTrianglesGeometry(vertices, colors)
+        self._geometry.set_triangles(vertices, colors)
+        self.changed.emit()
 
     @pyqtProperty(QQuick3DGeometry, constant=True)
     def geometry(self) -> QQuick3DGeometry:
         return self._geometry
 
+    @pyqtProperty(bool, notify=changed)
+    def empty(self) -> bool:
+        return not self._props
+
     @pyqtSlot(float, float, result=str)
     def nameAt(self, x: float, z: float) -> str:
+        if not self._props:
+            return ""
         distances = ((self._positions - (x, z)) ** 2).sum(axis=1)
         nearest = int(distances.argmin())
         if distances[nearest] > (2 * self._radius) ** 2:
@@ -596,6 +617,7 @@ class MapViewer3D(QQuickView):
         self.prop_models = None
         if props and source is not None and source.textures_available:
             self.prop_models = PropModelLayer(props, source, self)
+            self.prop_models.readyChanged.connect(self._mark_props_without_models)
         self.detail = None
         if source is not None:
             self.detail = DetailOptions(
@@ -637,6 +659,9 @@ class MapViewer3D(QQuickView):
         if self.prop_models is not None:
             self.closing.connect(self.prop_models.cancel)
         self.destroyed.connect(_release_after_destruction)
+
+    def _mark_props_without_models(self) -> None:
+        self.props.set_props(self.prop_models.without_models)
 
     def log_warnings(self, warnings: list[QQmlError]) -> None:
         for warning in warnings:

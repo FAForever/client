@@ -65,7 +65,7 @@ ALPHA_REFS = {
 }
 LUA_TOKEN = re.compile(
     r"""
-    (?P<space>\s+|--\[\[.*?\]\]|--[^\n]*)
+    (?P<space>\s+|--\[\[.*?\]\]|--[^\n]*|\#[^\n]*)
     |(?P<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')
     |(?P<number>-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)
     |(?P<name>[A-Za-z_]\w*)
@@ -334,6 +334,8 @@ class PropModelLayer(QObject):
         self._objects: list[QObject] = []
         self._surface: Surface | None = None
         self._picking: _Picking | None = None
+        self._props = props
+        self.without_models = props
         self._folder = tempfile.TemporaryDirectory(prefix="faf-props-")
         self.destroyed.connect(self._folder.cleanup)
         self._cancelled = False
@@ -395,6 +397,8 @@ class PropModelLayer(QObject):
                 })
                 nearest = lod.cut_off
         self._picking = _Picking(models.kinds)
+        modelled = {kind.blueprint for kind in models.kinds}
+        self.without_models = [p for p in self._props if p.blueprint.lower() not in modelled]
         self.readyChanged.emit()
 
     @pyqtProperty(bool, notify=readyChanged)

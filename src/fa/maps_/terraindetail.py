@@ -21,6 +21,7 @@ from PyQt6.QtQuick3D import QQuick3DGeometry
 from PyQt6.QtQuick3D import QQuick3DTextureData
 lazy import numpy as np
 
+from src.fa.maps_.gamefiles import FA_ARCHIVES
 from src.fa.maps_.gamefiles import GameFiles
 from src.fa.maps_.gamefiles import game_archives
 from src.fa.maps_.heightmap import Terrain
@@ -367,7 +368,7 @@ class TerrainSource:
 
     @property
     def textures_available(self) -> bool:
-        return bool(self._archives)
+        return any(archive.lower().endswith(FA_ARCHIVES) for archive in self._archives)
 
     def files(self) -> GameFiles:
         return GameFiles(os.path.dirname(self._scmap), self._archives)

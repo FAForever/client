@@ -638,13 +638,25 @@ def test_gpu_layers_keep_their_objects(application, tmp_path):
 
 
 def map_source(folder: MapFolder, mocker, terrain: Terrain | None = None) -> TerrainSource:
-    archive = folder.dir.parent / "env.nx2"
+    archive = folder.dir.parent / "env.scd"
     zipfile.ZipFile(archive, "w").close()
     mocker.patch("src.fa.maps_.terraindetail.game_archives", return_value=[str(archive)])
     strata = [(folder.texture("lower.dds", solid(GRAY)), 4.0)] + [("", 4.0)] * 9
     scmap = folder.dir / "test.scmap"
     scmap.write_bytes(scmap_bytes(60, strata, [red_decal(folder)], (solid(RED, 2),) * 2, False))
     return TerrainSource(str(scmap), terrain or Terrain(FLAT, 1.0, (0, 1, 0)))
+
+
+@pytest.mark.parametrize(
+    ("archives", "available"),
+    [([], False), (["/faf/env.nx2"], False), (["/faf/env.nx2", "/game/env.SCD"], True)],
+)
+def test_terrain_source_needs_the_games_archives(tmp_path, mocker, archives, available):
+    folder = MapFolder(tmp_path)
+    map_source(folder, mocker)
+    mocker.patch("src.fa.maps_.terraindetail.game_archives", return_value=archives)
+    source = TerrainSource(str(folder.dir / "test.scmap"), Terrain(FLAT, None, (0, 1, 0)))
+    assert source.textures_available == available
 
 
 def test_terrain_source_decodes_each_texture_once(tmp_path, mocker):

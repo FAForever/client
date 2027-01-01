@@ -32,6 +32,7 @@ TREE = "/env/trees/pine_prop.bp"
 TREE_BLUEPRINT = b"""
 PropBlueprint {
     -- a comment
+    # another one
     Display = {
         Mesh = {
             LODs = {
@@ -256,10 +257,13 @@ def test_viewer_draws_prop_models(application, qtbot, qtlog, mocker, source):
     mocker.patch.object(config.Settings, "get", side_effect=setting)
     mocker.patch.object(config.Settings, "set")
     terrain = Terrain(np.zeros((9, 9), np.float32), None, (0, 1, 0))
-    viewer = MapViewer3D(terrain, source.preview, None, [tree(4, 4)], None, source)
+    rock = MapProp("/env/rocks/missing_prop.bp", 6, 6)
+    viewer = MapViewer3D(terrain, source.preview, None, [tree(4, 4), rock], None, source)
     qtbot.waitUntil(lambda: viewer.prop_models.ready)
     viewer.show()
     assert viewer.rootObject().property("propModelsShown")
+    assert viewer.prop_models.without_models == [rock] and not viewer.props.empty
+    assert viewer.props.nameAt(6, 6) == "rock: missing" and viewer.props.nameAt(4, 4) == ""
     assert not viewer.grabWindow().isNull()
     assert not [record.message for record in qtlog.records]
     viewer.close()
