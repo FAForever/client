@@ -148,6 +148,10 @@ def _resolve(name: str, base: str) -> str:
     return posixpath.normpath(name)
 
 
+def _number(value: Any, default: float) -> float:
+    return value if isinstance(value, float) else default
+
+
 class LodFiles(NamedTuple):
     mesh: str
     albedo: str
@@ -171,7 +175,7 @@ def prop_lods(files: GameFiles, path: str) -> tuple[float, list[LodFiles]]:
         return 1.0, []
     display = blueprint.get("Display")
     display = display if isinstance(display, dict) else {}
-    scale = display.get("UniformScale", 1.0)
+    scale = _number(display.get("UniformScale"), 1.0)
     mesh = display.get("Mesh")
     lods = mesh.get("LODs") if isinstance(mesh, dict) else None
     base = path
@@ -179,7 +183,7 @@ def prop_lods(files: GameFiles, path: str) -> tuple[float, list[LodFiles]]:
         base = _resolve(mesh_path, path)
         lods = (_read_blueprint(files, base) or {}).get("LODs")
     if not isinstance(lods, dict):
-        return float(scale), []
+        return scale, []
     family = base[:base.rfind("_")]
 
     def file(lod: LuaTable, field: str, ending: str) -> str:
@@ -187,12 +191,12 @@ def prop_lods(files: GameFiles, path: str) -> tuple[float, list[LodFiles]]:
         return _resolve(name, base) if isinstance(name, str) and name else family + ending
 
     entries = [lods[key] for key in sorted(k for k in lods if isinstance(k, int))]
-    return float(scale), [
+    return scale, [
         LodFiles(
             file(lod, "MeshName", f"_lod{index}.scm"),
             file(lod, "AlbedoName", "_albedo.dds"),
             str(lod.get("ShaderName", "")),
-            float(lod.get("LODCutoff", DEFAULT_CUT_OFF)),
+            _number(lod.get("LODCutoff"), DEFAULT_CUT_OFF),
         )
         for index, lod in enumerate(entry for entry in entries if isinstance(entry, dict))
     ]
@@ -299,11 +303,11 @@ def load_prop_models(
         if not lods:
             logger.debug("No model for prop %s", blueprint)
             continue
-        finest = lods[0].vertices[:, :3]
+        points = np.concatenate([lod.vertices[:, :3] for lod in lods])
         kinds.append(
             PropKind(
-                blueprint, lods, *_instances(members, scale), finest.min(axis=0),
-                finest.max(axis=0),
+                blueprint, lods, *_instances(members, scale), points.min(axis=0),
+                points.max(axis=0),
             ),
         )
     return PropModels(kinds, textures)
@@ -471,9 +475,13 @@ class _Picking:
         centers = self._centers * (1, height_scale, 1)
         local_start = np.einsum("nij,nj->ni", self._inverse, start - centers)
         local_direction = np.einsum("nij,j->ni", self._inverse, direction)
-        local_direction[local_direction == 0] = 1e-12
-        first = (self._low - local_start) / local_direction
-        last = (self._high - local_start) / local_direction
+        parallel = local_direction == 0
+        inside = (local_start >= self._low) & (local_start <= self._high)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            first = (self._low - local_start) / local_direction
+            last = (self._high - local_start) / local_direction
+        first = np.where(parallel, np.where(inside, -np.inf, np.inf), first)
+        last = np.where(parallel, np.inf, last)
         near = np.minimum(first, last).max(axis=1)
         far = np.maximum(first, last).min(axis=1)
         hits = (near <= far) & (far >= 0)

@@ -136,6 +136,14 @@ def test_decode_picks_mipmap_level():
     assert decode_dds(data[:-4], (1, 1))[0, 0, 0] == 2
 
 
+def test_decode_keeps_to_a_pixel_budget(monkeypatch):
+    monkeypatch.setattr("src.fa.maps_.dds.MAX_PIXELS", 16)
+    levels = [argb(solid((i, 0, 0, 255), 8 >> i)) for i in range(4)]
+    assert decode_dds(dds(8, 8, levels))[0, 0, 0] == 1
+    with pytest.raises(ValueError):
+        decode_dds(dds(8, 8, levels[:1]))
+
+
 def test_decode_ignores_impossible_mipmap_counts():
     block = struct.pack("<HHI", 0xF800, 0x001F, indices(2))
     assert decode_dds(dds(4, 4, [block], b"DXT1", mipmaps=2**31), (1, 1)).shape == (4, 4, 4)

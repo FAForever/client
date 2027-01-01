@@ -7,6 +7,7 @@ from src.fa.maps_.native import zigmaps
 HEADER_SIZE = 128
 FOURCC_FLAG = 0x4
 ALPHA_FLAG = 0x1
+MAX_PIXELS = 4096 * 4096
 
 
 def decode_dds(
@@ -69,12 +70,15 @@ def decode_dds(
     for _ in range(levels - 1):
         next_width, next_height = max(1, width // 2), max(1, height // 2)
         next_offset = offset + level_size(width, height)
+        smaller_than_asked = next_width < min_width or next_height < min_height
         if (
-            next_width < min_width or next_height < min_height
+            (smaller_than_asked and width * height <= MAX_PIXELS)
             or next_offset + level_size(next_width, next_height) > len(data)
         ):
             break
         width, height, offset = next_width, next_height, next_offset
+    if width * height > MAX_PIXELS:
+        raise ValueError(f"DDS image of {width}x{height} is too large")
     return decoder(memoryview(data)[offset:], width, height)
 
 

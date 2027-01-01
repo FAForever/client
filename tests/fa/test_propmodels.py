@@ -108,6 +108,12 @@ def test_prop_lods_of_a_mesh_blueprint():
     assert lods == [LodFiles(f"{rock}_lod0.scm", f"{rock}_albedo.dds", "Unit", 1000)]
 
 
+def test_prop_lods_with_broken_numbers():
+    blueprint = b"Bp { Display = { UniformScale = 'x', Mesh = { LODs = { { LODCutoff = {} } } } } }"
+    scale, lods = prop_lods(Files({TREE: blueprint}), TREE)
+    assert scale == 1.0 and lods[0].cut_off == 1000
+
+
 def test_prop_lods_without_blueprint():
     assert prop_lods(Files({}), TREE) == (1.0, [])
 
@@ -194,6 +200,17 @@ def test_load_prop_models():
     assert kind.low.tolist() == [0, 0, 0] and kind.high.tolist() == [1, 2, 1]
 
 
+def test_load_prop_models_bound_every_detail_level():
+    lods = b"{ ShaderName = 'Unit' }, { ShaderName = 'Unit' }"
+    blueprint = b"Bp { Display = { Mesh = { LODs = { " + lods + b" } } } }"
+    wide = scm_bytes([(0, 0, 0), (3, 0, 0), (0, 1, 1)], [0, 1, 2])
+    files = Files({
+        TREE: blueprint, "/env/trees/pine_lod0.scm": TRIANGLE, "/env/trees/pine_lod1.scm": wide,
+    })
+    kind, = load_prop_models([tree(1, 2)], files).kinds
+    assert kind.low.tolist() == [0, 0, 0] and kind.high.tolist() == [3, 2, 1]
+
+
 def test_load_prop_models_can_be_cancelled():
     assert load_prop_models([tree(1, 2)], Files(GAME_FILES), lambda: True) is None
 
@@ -249,6 +266,8 @@ def test_prop_model_layer(application, qtbot, source):
     hit = layer.propAt(QVector3D(1.25, 50, 2.5), QVector3D(1.25, 40, 2.5), 3.0)
     assert hit["distance"] == pytest.approx(50 - 11)
     assert layer.propAt(QVector3D(3, 50, 4), QVector3D(3, 40, 4), 1.0) is None
+    edge = layer.propAt(QVector3D(1.5, 50, 2.5), QVector3D(1.5, 40, 2.5), 1.0)
+    assert edge["distance"] == pytest.approx(45)
 
 
 def test_prop_model_layer_without_models(application, qtbot, source):

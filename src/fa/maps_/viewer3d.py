@@ -339,11 +339,8 @@ def terrain_hit(
     hits = np.where((a * t0 + b) * t0 + c <= HIT_TOLERANCE, t0, np.inf)
     with np.errstate(divide="ignore", invalid="ignore"):
         flat = np.abs(a) < 1e-12
-        root = np.sqrt(b * b - 4 * a * c)
-        roots = (
-            np.where(flat, -c / b, (-b - root) / (2 * a)),
-            np.where(flat, np.nan, (-b + root) / (2 * a)),
-        )
+        q = -(b + np.copysign(np.sqrt(b * b - 4 * a * c), b)) / 2
+        roots = np.where(flat, -c / b, q / a), np.where(flat, np.nan, c / q)
     for t in roots:
         hits = np.minimum(hits, np.where((t >= t0) & (t <= t1), t, np.inf))
     if not np.isfinite(t := hits.min()):

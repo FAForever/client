@@ -105,6 +105,11 @@ def test_terrain_hit_edge_cases():
     ridge = np.zeros((129, 129), np.float32)
     ridge[:, 64] = 10
     assert terrain_hit(ridge, (0, 9, 32), (1, 0, 0)) == pytest.approx((63.9, 9, 32))
+    steep = np.full((129, 129), 10, np.float32)
+    steep[1, 0] = 0
+    for scale in (0.5, 1, 2):
+        direction = (2**-20 * scale, -100 * scale, -(2**-20) * scale)
+        assert terrain_hit(steep, (2**-10, 4096, 1 - 2**-10), direction) is not None
 
 
 def test_terrain_point_takes_the_scaled_scene(application):
