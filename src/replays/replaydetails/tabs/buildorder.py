@@ -347,6 +347,7 @@ class CategoryAreas(QWidget):
         layout.addWidget(note)
 
         self.plots = QWidget()
+        self.plots.setObjectName("statisticsChartsScrollArea")
         self.plots_layout = QVBoxLayout(self.plots)
         self.plot_by_army: dict[int, pg.PlotWidget] = {}
         scroll = QScrollArea()
