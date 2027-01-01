@@ -532,6 +532,27 @@ def test_detail_options_show_gpu_layers(application, qtbot, shown, tmp_path):
     assert options.gpuLayers.mapSize.x() == 1
 
 
+def test_detail_options_drop_the_texture_for_gpu_layers(application, qtbot, shown, tmp_path):
+    source = gpu_source(unlit_surface([]), MapFolder(tmp_path))
+    gpu_bake = source.bake
+    source.bake = lambda detail, size, cancelled: (
+        gpu_bake(detail, size, cancelled) if detail == Detail.GPU else solid(RED, 8)
+    )
+    options = DetailOptions(source, shown.append, Detail.TEXTURES, 2048)
+    qtbot.waitUntil(lambda: not options.baking)
+    assert shown[-1].width() == 8
+    options.detail = Detail.GPU
+    qtbot.waitUntil(lambda: options.gpuShown)
+    assert shown[-1] is source.preview
+
+
+def test_detail_options_release_memory_after_a_bake(application, qtbot, shown, mocker):
+    release = mocker.patch("src.fa.maps_.terraindetail.release_freed_memory")
+    options = DetailOptions(FakeSource(), shown.append, Detail.TEXTURES, 2048)
+    qtbot.waitUntil(lambda: not options.baking)
+    qtbot.waitUntil(lambda: release.called)
+
+
 def test_detail_options_without_game_files(application, shown):
     options = DetailOptions(FakeSource(textures=False), shown.append, Detail.DECALS, 123)
     assert options.detail == Detail.RELIEF

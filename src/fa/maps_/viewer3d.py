@@ -2,10 +2,8 @@ import json
 import logging
 import math
 import os
-import sys
 from functools import lru_cache
 from typing import NamedTuple
-lazy import ctypes
 
 from PyQt6.QtCore import QObject
 from PyQt6.QtCore import QPointF
@@ -34,6 +32,7 @@ lazy import numpy as np
 from src import config
 from src import util
 from src.fa.maps_.heightmap import Terrain
+from src.fa.maps_.memory import release_freed_memory
 from src.fa.maps_.previewdialog import FROM_WATER_SETTING
 from src.fa.maps_.propmodels import PropModelLayer
 from src.fa.maps_.props import MapProp
@@ -553,16 +552,6 @@ class ViewerOptions(QObject):
 
 def light_rotation(sun_direction: tuple[float, float, float]) -> QQuaternion:
     return QQuaternion.rotationTo(QVector3D(0, 0, -1), -QVector3D(*sun_direction).normalized())
-
-
-def release_freed_memory() -> None:
-    """Gives the system back memory a closed view freed, which glibc keeps for reuse."""
-    if sys.platform != "linux":
-        return
-    try:
-        ctypes.CDLL(None).malloc_trim(0)
-    except (OSError, AttributeError):
-        pass
 
 
 def _release_after_destruction() -> None:

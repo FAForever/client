@@ -25,6 +25,8 @@ from src.fa.maps_.gamefiles import FA_ARCHIVES
 from src.fa.maps_.gamefiles import GameFiles
 from src.fa.maps_.gamefiles import game_archives
 from src.fa.maps_.heightmap import Terrain
+from src.fa.maps_.memory import RELEASE_DELAY
+from src.fa.maps_.memory import release_freed_memory
 from src.fa.maps_.preview import load_map_data
 from src.fa.maps_.scmap import STRATA
 from src.fa.maps_.scmap import Surface
@@ -515,6 +517,7 @@ class DetailOptions(QObject):
             )
             logger.debug("Map texture made: %s", _describe(result))
             apply(result)
+            QTimer.singleShot(RELEASE_DELAY, release_freed_memory)
 
     def _apply_bake(self, result: np.ndarray | GpuBase) -> None:
         if not isinstance(result, GpuBase):
@@ -534,6 +537,8 @@ class DetailOptions(QObject):
     ) -> None:
         if image is not None:
             self._show(image)
+        elif detail == Detail.GPU and Detail.PREVIEW < self._shown < Detail.GPU:
+            self._show(self._source.preview)
         if base is not None or self._shown == Detail.GPU:
             self._layers.set_base(base)
         self._shown = detail

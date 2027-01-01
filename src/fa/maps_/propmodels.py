@@ -21,6 +21,8 @@ lazy import numpy as np
 
 from src.fa.maps_.dds import decode_dds
 from src.fa.maps_.gamefiles import GameFiles
+from src.fa.maps_.memory import RELEASE_DELAY
+from src.fa.maps_.memory import release_freed_memory
 from src.fa.maps_.props import MapProp
 from src.fa.maps_.props import prop_kind
 from src.fa.maps_.props import prop_name
@@ -367,9 +369,9 @@ class PropModelLayer(QObject):
         except Exception as e:
             logger.warning("Could not load prop models: %s", e, exc_info=True)
             return
-        if models is None or not models.kinds:
-            return
-        self._show(models, surface)
+        if models is not None and models.kinds:
+            self._show(models, surface)
+        QTimer.singleShot(RELEASE_DELAY, release_freed_memory)
 
     def _show(self, models: PropModels, surface: Surface) -> None:
         self._surface = surface
