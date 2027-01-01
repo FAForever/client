@@ -1,7 +1,7 @@
 import logging
 import os
 import zipfile
-from functools import cache
+from functools import lru_cache
 
 from src import config
 from src import util
@@ -29,10 +29,18 @@ def game_archives() -> list[str]:
     return archives
 
 
-@cache
-def _archive_index(archives: tuple[str, ...]) -> dict[str, tuple[str, str]]:
+def _stamp(archive: str) -> tuple[str, int, int]:
+    try:
+        stat = os.stat(archive)
+    except OSError:
+        return archive, 0, 0
+    return archive, stat.st_mtime_ns, stat.st_size
+
+
+@lru_cache(1)
+def _archive_index(stamps: tuple[tuple[str, int, int], ...]) -> dict[str, tuple[str, str]]:
     index: dict[str, tuple[str, str]] = {}
-    for archive in archives:
+    for archive, _, _ in stamps:
         try:
             with zipfile.ZipFile(archive) as file:
                 for name in file.namelist():
@@ -62,16 +70,24 @@ class GameFiles:
         self._map_dir = map_dir
         self._map_name = os.path.basename(map_dir).lower()
         self._folders: dict[str, dict[str, str]] = {}
-        self._archives = tuple(archives)
+        self._stamps = tuple(_stamp(archive) for archive in archives)
         self._open: dict[str, zipfile.ZipFile] = {}
 
     def _map_file(self, name: str) -> str | None:
         folder, _, rest = name.partition("/")
         if folder not in self._folders:
-            own = folder == self._map_name
-            path = self._map_dir if own else os.path.join(os.path.dirname(self._map_dir), folder)
-            self._folders[folder] = _folder_index(path) if os.path.isdir(path) else {}
+            path = self._map_dir if folder == self._map_name else self._sibling(folder)
+            self._folders[folder] = _folder_index(path) if path else {}
         return self._folders[folder].get(rest)
+
+    def _sibling(self, folder: str) -> str | None:
+        try:
+            with os.scandir(os.path.dirname(self._map_dir)) as entries:
+                return next(
+                    (e.path for e in entries if e.name.lower() == folder and e.is_dir()), None,
+                )
+        except OSError:
+            return None
 
     def read(self, path: str) -> bytes | None:
         name = _name(path)
@@ -80,7 +96,7 @@ class GameFiles:
         if name.startswith("maps/") and (file := self._map_file(name[5:])) is not None:
             with open(file, "rb") as f:
                 return f.read()
-        if (entry := _archive_index(self._archives).get(name)) is None:
+        if (entry := _archive_index(self._stamps).get(name)) is None:
             return None
         archive, member = entry
         if archive not in self._open:

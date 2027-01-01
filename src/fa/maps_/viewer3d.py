@@ -61,7 +61,7 @@ TEXTURE_SIZE_SETTING = "mapPreview/textureSize3d"
 PROP_COLORS = {"rock": (0.36, 0.80, 0.36), "tree": (0.90, 0.78, 0.29), "other": (0.62, 0.62, 0.62)}
 PROP_FACE_SHADES = (1.0, 0.8, 0.65, 0.85)
 LATTICE_COLUMNS = 12
-TERRAIN_HIT_STEP = 0.5
+HIT_TOLERANCE = 1e-6
 GRID_STEPS = (5, 10, 20, 25, 50, 100, 200)
 MAX_LATTICE_COLUMNS = 24
 MAX_LATTICE_LEVELS = 256
@@ -307,24 +307,47 @@ def terrain_hit(
     rows, cols = heights.shape
     start = np.array(origin, np.float64)
     step = np.array(direction, np.float64)
-    step[step == 0] = 1e-12
-    low = np.array((0, heights.min(), 0))
-    high = np.array((cols - 1, heights.max(), rows - 1))
-    first, last = (low - start) / step, (high - start) / step
-    near = max(np.minimum(first, last).max(), 0.0)
-    far = np.maximum(first, last).min()
+    low = np.array((0, heights.min() - HIT_TOLERANCE, 0))
+    high = np.array((cols - 1, heights.max() + HIT_TOLERANCE, rows - 1))
+    near, far = 0.0, math.inf
+    for axis in range(3):
+        if step[axis] == 0:
+            if not low[axis] <= start[axis] <= high[axis]:
+                return None
+            continue
+        bounds = (low[axis] - start[axis]) / step[axis], (high[axis] - start[axis]) / step[axis]
+        near, far = max(near, min(bounds)), min(far, max(bounds))
     if near > far:
         return None
-    count = math.ceil((far - near) * np.linalg.norm(step) / TERRAIN_HIT_STEP) + 2
-    ts = np.linspace(near, far, count)
-    points = start + ts[:, None] * step
-    above = points[:, 1] - _ground(heights, points[:, 0], points[:, 2])
-    if not (below := above <= 0).any():
+    parts = [np.array((near, far))]
+    for axis, lines in ((0, cols), (2, rows)):
+        if step[axis] != 0:
+            crossings = (np.arange(lines) - start[axis]) / step[axis]
+            parts.append(crossings[(crossings > near) & (crossings < far)])
+    ts = np.unique(np.concatenate(parts))
+    t0, t1 = (ts[:-1], ts[1:]) if len(ts) > 1 else (ts, ts)
+    middle = (t0 + t1) / 2
+    i = np.clip(np.floor(start[0] + middle * step[0]).astype(int), 0, cols - 2)
+    j = np.clip(np.floor(start[2] + middle * step[2]).astype(int), 0, rows - 2)
+    h00, h10 = heights[j, i].astype(np.float64), heights[j, i + 1]
+    h01, h11 = heights[j + 1, i], heights[j + 1, i + 1]
+    u, v, du, dv = start[0] - i, start[2] - j, step[0], step[2]
+    e, g, k = h10 - h00, h01 - h00, h00 - h10 - h01 + h11
+    a = -k * du * dv
+    b = step[1] - (e * du + g * dv + k * (u * dv + v * du))
+    c = start[1] - (h00 + e * u + g * v + k * u * v)
+    hits = np.where((a * t0 + b) * t0 + c <= HIT_TOLERANCE, t0, np.inf)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        flat = np.abs(a) < 1e-12
+        root = np.sqrt(b * b - 4 * a * c)
+        roots = (
+            np.where(flat, -c / b, (-b - root) / (2 * a)),
+            np.where(flat, np.nan, (-b + root) / (2 * a)),
+        )
+    for t in roots:
+        hits = np.minimum(hits, np.where((t >= t0) & (t <= t1), t, np.inf))
+    if not np.isfinite(t := hits.min()):
         return None
-    hit = int(below.argmax())
-    t = ts[hit]
-    if hit > 0:
-        t -= (ts[hit] - ts[hit - 1]) * above[hit] / (above[hit] - above[hit - 1])
     x, _, z = start + t * step
     return float(x), float(_ground(heights, np.array([x]), np.array([z]))[0]), float(z)
 

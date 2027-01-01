@@ -112,12 +112,20 @@ def bake_relief(
     """The preview with the relief its resolution misses, shaded like the map's sun."""
     rows, cols = texture_shape(heights, size)
     slopes = _slopes(heights)
-    coarse = _box_downsample(slopes[:-1, :-1], *preview.shape[:2])
+    cells = slopes[:-1, :-1]
+    if preview.shape[0] > cells.shape[0] or preview.shape[1] > cells.shape[1]:
+        coarse = _resample(
+            cells,
+            _axis(preview.shape[0], cells.shape[0], True),
+            _axis(preview.shape[1], cells.shape[1], True),
+        )
+    else:
+        coarse = _box_downsample(cells, *preview.shape[:2])
     if zigmaps is not None:
         out = np.empty((rows, cols, 4), np.uint8)
         zigmaps.relief(
-            out, cols, slopes, slopes.shape[1], coarse.astype(np.float32), coarse.shape[1],
-            np.ascontiguousarray(preview, np.uint8), preview.shape[1], *sun,
+            out, cols, slopes, slopes.shape[1], np.ascontiguousarray(coarse, np.float32),
+            coarse.shape[1], np.ascontiguousarray(preview, np.uint8), preview.shape[1], *sun,
         )
         return out
     out_cols = _axis(cols, heights.shape[1], False)
@@ -170,9 +178,12 @@ def _power_of_two(value: float) -> int:
     return 1 << max(0, math.ceil(math.log2(max(value, 1))))
 
 
-def _tile(texture: np.ndarray, size: int) -> np.ndarray:
+def _tile(texture: np.ndarray, size: int, used: int | None = None) -> np.ndarray:
     rows, cols = texture.shape[:2]
-    return _resample(texture, _axis(size, rows, True), _axis(size, cols, True))
+    part = slice(0, used)
+    return _resample(
+        texture, _axis(size, rows, True).part(part), _axis(size, cols, True).part(part),
+    )
 
 
 def bake_surface(
@@ -196,7 +207,8 @@ def bake_surface(
     for stratum in surface.strata:
         repeat = max(1, round(stratum.scale * pixels_per_unit))
         texture = textures.get(stratum.albedo, repeat, repeat)
-        tiles.append(None if texture is None else _tile(texture, repeat))
+        used = min(repeat, max(rows, cols))
+        tiles.append(None if texture is None else _tile(texture, repeat, used))
 
     # the older shader blends only the first four strata
     masks_used = surface.masks if _is_xp(surface) else surface.masks[:1]
@@ -374,8 +386,7 @@ def bake_layers(
         strata.append(texture)
     scales = [stratum.scale for stratum in surface.strata]
     if strata[0] is None:
-        strata[0] = fallback
-        scales[0] = float(heights.shape[1] - 1)
+        strata[0], scales[0] = _fallback_layer(fallback, heights.shape[1] - 1, heights.shape[0] - 1)
     masks = surface.masks[0].copy(), surface.masks[1].copy()
     if not _is_xp(surface):
         masks[1][:] = 0
@@ -394,6 +405,18 @@ def bake_layers(
         strata, scales, masks, terrain_mesh(heights, FINE_GRID_SIZE, lit=False), normals, ramp,
         tuple(sky.tolist()), surface, map_size,
     )
+
+
+def _fallback_layer(fallback: np.ndarray, width: int, height: int) -> tuple[np.ndarray, float]:
+    side = max(width, height)
+    if width == height:
+        return fallback, float(side)
+    size = max(fallback.shape[:2])
+    rows, cols = max(1, round(size * height / side)), max(1, round(size * width / side))
+    down, across = _axis(rows, fallback.shape[0], True), _axis(cols, fallback.shape[1], True)
+    stretched = _to_bytes(_resample(fallback, down, across)).astype(np.uint8)
+    padding = ((0, size - rows), (0, size - cols), (0, 0))
+    return np.pad(stretched, padding, mode="edge"), float(side)
 
 
 class DecalBake(NamedTuple):

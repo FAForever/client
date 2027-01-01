@@ -97,6 +97,16 @@ def test_terrain_hit():
     assert terrain_hit(heights, (20, 10, 3), (1, -1, 0)) is None
 
 
+def test_terrain_hit_edge_cases():
+    flat = np.full((513, 513), 3, np.float32)
+    assert terrain_hit(flat, (512, 10, 256), (0, -1, 0)) == pytest.approx((512, 3, 256))
+    hit = terrain_hit(flat, (256, 64, 512), (0, -28, -96))
+    assert hit == pytest.approx((256, 3, 512 - 61 * 96 / 28))
+    ridge = np.zeros((129, 129), np.float32)
+    ridge[:, 64] = 10
+    assert terrain_hit(ridge, (0, 9, 32), (1, 0, 0)) == pytest.approx((63.9, 9, 32))
+
+
 def test_terrain_point_takes_the_scaled_scene(application):
     terrain = Terrain(np.full((5, 5), 3, np.float32), None, (0, 1, 0))
     options = ViewerOptions(terrain, False, 2.0, 0)

@@ -1,6 +1,7 @@
 import gc
 import math
 import struct
+import threading
 import weakref
 import zipfile
 from collections.abc import Callable
@@ -34,6 +35,7 @@ from src.fa.maps_.surfacebake import texture_shape
 from src.fa.maps_.terraindetail import DetailOptions
 from src.fa.maps_.terraindetail import GpuLayers
 from src.fa.maps_.terraindetail import TerrainSource
+from src.fa.maps_.terraindetail import bake_executor
 from src.fa.maps_.terraindetail import gpu_base
 from src.fa.maps_.terraindetail import gpu_decals
 from src.fa.maps_.terraindetail import image_array
@@ -132,6 +134,11 @@ def test_decode_picks_mipmap_level():
     assert decode_dds(data, (1, 1))[0, 0, 0] == 3
     # missing levels are not read
     assert decode_dds(data[:-4], (1, 1))[0, 0, 0] == 2
+
+
+def test_decode_ignores_impossible_mipmap_counts():
+    block = struct.pack("<HHI", 0xF800, 0x001F, indices(2))
+    assert decode_dds(dds(4, 4, [block], b"DXT1", mipmaps=2**31), (1, 1)).shape == (4, 4, 4)
 
 
 @pytest.mark.parametrize("data", [b"", b"DDS " + bytes(124), dds(4, 4, [bytes(8)], b"ATI2")])
@@ -239,6 +246,27 @@ def test_game_files(tmp_path):
     assert files.read("/env/missing.dds") is None
     assert files.read("") is None
     files.close()
+
+
+def test_game_files_see_archive_updates(tmp_path):
+    archive = tmp_path / "env.nx2"
+    with zipfile.ZipFile(archive, "w") as file:
+        file.writestr("env/a.dds", b"a")
+    assert GameFiles("", [str(archive)]).read("/env/b.dds") is None
+    with zipfile.ZipFile(archive, "a") as file:
+        file.writestr("env/b.dds", b"b")
+    assert GameFiles("", [str(archive)]).read("/env/b.dds") == b"b"
+
+
+def test_game_files_find_other_maps_by_any_case(tmp_path):
+    own = tmp_path / "maps" / "mine"
+    own.mkdir(parents=True)
+    other = tmp_path / "maps" / "Other.V0001" / "env"
+    other.mkdir(parents=True)
+    (other / "Shared.DDS").write_bytes(b"x")
+    files = GameFiles(str(own), [])
+    assert files.read("/maps/other.v0001/env/shared.dds") == b"x"
+    assert files.read("/maps/missing.v0001/env/shared.dds") is None
 
 
 @pytest.mark.parametrize(("size", "shape"), [(16, (8, 16)), (1024, (512, 1024))])
@@ -352,6 +380,37 @@ def test_bake_normals_decal(tmp_path, rotation, brighter):
     outside, inside = out[0, 0, 0], out[10, 10, 0]
     assert int(outside) == pytest.approx(100 * 0.5 ** 0.5, abs=1)
     assert (inside > outside) == brighter
+
+
+def test_relief_of_a_map_smaller_than_its_preview():
+    preview = solid(GRAY, 256)
+    out = bake_relief(np.zeros((129, 129), np.float32), (0, 1, 0), preview, 512)
+    assert (out[..., :3] == GRAY[:3]).all()
+
+
+def test_bake_stratum_repeating_far_beyond_the_map(tmp_path):
+    folder = MapFolder(tmp_path)
+    lower = Stratum(folder.texture("lower.dds", solid(RED)), 1e6)
+    out = bake_surface(FLAT, unlit_surface([lower]), folder.files, 16, False, solid(BLUE))
+    assert (out[..., :3] == RED[:3]).all()
+
+
+def test_bake_with_a_one_texel_water_ramp(tmp_path):
+    folder = MapFolder(tmp_path)
+    lower = Stratum(folder.texture("lower.dds", solid(GRAY)), 4.0)
+    ramp = folder.texture("ramp.dds", np.array([[(0, 0, 255, 255)]], np.uint8))
+    water = Water(10.0, 0.0, ramp, color_lerp=(0, 0), sky_reflection=0)
+    surface = unlit_surface([lower])._replace(water=water)
+    out = bake_surface(FLAT, surface, folder.files, 16, False, solid(BLUE))
+    assert (out[..., :3] == BLUE[:3]).all()
+
+
+def test_bake_layers_stretch_the_fallback_over_a_wide_map(tmp_path):
+    fallback = np.concatenate((solid(BLUE, 4)[:2], solid(RED, 4)[:2]))
+    heights = np.zeros((9, 17), np.float32)
+    layers = bake_layers(heights, unlit_surface([]), MapFolder(tmp_path).files, 16, fallback)
+    assert layers.scales[0] == 16
+    assert layers.strata[0][:, 0].tolist() == [list(BLUE), list(RED), list(RED), list(RED)]
 
 
 def test_bake_covers_terrain_under_water(tmp_path):
@@ -544,6 +603,18 @@ def test_detail_options_drop_the_texture_for_gpu_layers(application, qtbot, show
     options.detail = Detail.GPU
     qtbot.waitUntil(lambda: options.gpuShown)
     assert shown[-1] is source.preview
+
+
+def test_detail_options_cancel_queued_bakes(application, qtbot, shown):
+    release = threading.Event()
+    bake_executor.submit(release.wait)
+    source = FakeSource()
+    options = DetailOptions(source, shown.append, Detail.TEXTURES, 1024)
+    options.textureSize = 2048
+    options.textureSize = 4096
+    release.set()
+    qtbot.waitUntil(lambda: not options.baking)
+    assert source.baked == [(Detail.TEXTURES, 4096)]
 
 
 def test_detail_options_release_memory_after_a_bake(application, qtbot, shown, mocker):

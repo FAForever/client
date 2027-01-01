@@ -122,6 +122,8 @@ def _lua_table(tokens: list[tuple[str, str]], at: int) -> tuple[LuaTable, int]:
             key, at = _lua_value(tokens, at + 1)
             if tokens[at] != ("symbol", "]") or tokens[at + 1] != ("symbol", "="):
                 raise ValueError("Bad table key")
+            if isinstance(key, float) and key.is_integer():
+                key = int(key)
             table[key], at = _lua_value(tokens, at + 2)
         else:
             table[position], at = _lua_value(tokens, at)
@@ -223,8 +225,13 @@ def read_scm(data: bytes) -> tuple[np.ndarray, np.ndarray] | None:
 
 def euler_angles(rotations: np.ndarray) -> np.ndarray:
     pitch = np.arcsin(np.clip(-rotations[:, 1, 2], -1, 1))
-    yaw = np.arctan2(rotations[:, 0, 2], rotations[:, 2, 2])
-    roll = np.arctan2(rotations[:, 1, 0], rotations[:, 1, 1])
+    upright = np.abs(rotations[:, 1, 2]) < 1 - 1e-6
+    yaw = np.where(
+        upright,
+        np.arctan2(rotations[:, 0, 2], rotations[:, 2, 2]),
+        np.arctan2(-rotations[:, 2, 0], rotations[:, 0, 0]),
+    )
+    roll = np.where(upright, np.arctan2(rotations[:, 1, 0], rotations[:, 1, 1]), 0)
     return np.degrees(np.column_stack((pitch, yaw, roll)))
 
 
@@ -358,6 +365,9 @@ class PropModelLayer(QObject):
 
     def cancel(self) -> None:
         self._cancelled = True
+        if self._future is not None and self._future.cancel():
+            self._future = None
+            self._timer.stop()
 
     def _check(self) -> None:
         if self._future is None or not self._future.done():

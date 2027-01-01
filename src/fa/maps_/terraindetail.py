@@ -482,6 +482,8 @@ class DetailOptions(QObject):
         apply: Callable[[Any], None],
     ) -> None:
         generation = self._generation
+        if self._future is not None:
+            self._future.cancel()
         self._future = bake_executor.submit(work, lambda: generation != self._generation)
         self._apply = apply
         self._started = time.perf_counter()
@@ -489,6 +491,8 @@ class DetailOptions(QObject):
         self.bakingChanged.emit()
 
     def _finish(self) -> None:
+        if self._future is not None:
+            self._future.cancel()
         self._future = None
         self._timer.stop()
         self.bakingChanged.emit()

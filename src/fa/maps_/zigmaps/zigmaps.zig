@@ -252,7 +252,7 @@ fn light_surface(_: [*c]py.PyObject, args: [*c]py.PyObject) callconv(.c) [*c]py.
         .multiplier = l[0], .sun = l[1..4].*, .sun_color = l[4..7].*, .ambience = l[7..10].*, .shadow = l[10..13].*,
     };
     const under = water(water_values.items(), ramp.items());
-    if (under != null and under.?.ramp.len < 8) return valueError("water without its ramp");
+    if (under != null and (under.?.ramp.len < 4 or under.?.ramp.len % 4 != 0)) return valueError("water without its ramp");
     const state = py.PyEval_SaveThread();
     surface.light(out.items(), rows, c, albedo.items(), overlay.items(), slopes.items(), height_grid, light, under);
     py.PyEval_RestoreThread(state);

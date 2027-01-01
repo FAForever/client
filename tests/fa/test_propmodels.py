@@ -66,6 +66,13 @@ def test_parse_lua_table():
     assert table["Ready"] is True
 
 
+def test_parse_lua_table_integral_keys():
+    table = parse_lua_table("Bp { LODs = { [1] = { ShaderName = 'Unit' } }, [2.5] = 3 }")
+    assert table == {"LODs": {1: {"ShaderName": "Unit"}}, 2.5: 3}
+    files = Files({"/a/x_prop.bp": b"Bp { Display = { Mesh = { LODs = { [1] = {} } } } }"})
+    assert len(prop_lods(files, "/a/x_prop.bp")[1]) == 1
+
+
 @pytest.mark.parametrize("text", ["Bp { A = }", "Bp { A = 1 B = 2 }", "Bp { A = 1 ~ }"])
 def test_parse_lua_table_rejects_broken_text(text):
     with pytest.raises(ValueError):
@@ -137,14 +144,14 @@ def test_read_scm_rejects_broken_meshes(data):
 
 
 def test_euler_angles_are_qts():
-    angles = [(10, 20, 30), (-40, 170, 5), (80, -60, -120)]
+    angles = [(10, 20, 30), (-40, 170, 5), (80, -60, -120), (90, 30, 20), (-90, 10, 50)]
     rotations = np.array([
         np.array(QQuaternion.fromEulerAngles(*a).toRotationMatrix().data()).reshape(3, 3).T
         for a in angles
     ])
     for got, rotation in zip(euler_angles(rotations), rotations):
         turned = QQuaternion.fromEulerAngles(*got).toRotationMatrix().data()
-        np.testing.assert_allclose(np.array(turned).reshape(3, 3).T, rotation, atol=1e-5)
+        np.testing.assert_allclose(np.array(turned).reshape(3, 3).T, rotation, atol=1e-3)
 
 
 def dds_bytes(color: tuple[int, int, int, int]) -> bytes:

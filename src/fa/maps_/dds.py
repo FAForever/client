@@ -57,7 +57,7 @@ def decode_dds(
         def level_size(w: int, h: int) -> int:
             return w * h * (bits // 8)
 
-    levels = max(1, levels)
+    levels = min(max(1, levels), max(width, height).bit_length())
     face_size, level_width, level_height = 0, width, height
     for _ in range(levels):
         face_size += level_size(level_width, level_height)

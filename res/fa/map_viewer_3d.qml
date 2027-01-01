@@ -327,8 +327,7 @@ View3D {
             }
         }
         if (view.propModelsShown) {
-            const model = view.propModels.propAt(
-                near, view.mapTo3DScene(Qt.vector3d(x, y, 100)), view.heightScale)
+            const model = view.propModels.propAt(camera.scenePosition, near, view.heightScale)
             if (model && (!found || model.distance < found.distance))
                 found = model
         }
