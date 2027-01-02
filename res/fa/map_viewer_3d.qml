@@ -10,8 +10,16 @@ View3D {
     // showAxes, heightScale and the lattice built for that scale
     required property QtObject options
     property QtObject props: null
+    property QtObject propModels: null
+    readonly property bool propModelsShown: propModels !== null && propModels.ready
+    property QtObject detail: null
+    readonly property bool gameLighting: detail !== null && detail.gameLighting
+    readonly property bool gpuDetail: detail !== null && detail.gpuShown
     required property var wrecks
-    property string hoveredWreck: ""
+    // resource and spawn markers
+    property var markers: []
+    // of the hovered wreck or marker
+    property string hoveredText: ""
     required property TextureData terrainTexture
     required property real mapWidth
     required property real mapHeight
@@ -54,6 +62,35 @@ View3D {
         rotation: view.lightRotation
     }
 
+    PrincipledMaterial {
+        id: plainMaterial
+        baseColorMap: terrainMap
+        lighting: view.gameLighting ? PrincipledMaterial.NoLighting
+                                    : PrincipledMaterial.FragmentLighting
+        // the preview already has the game's lighting baked in, keep part of it unlit
+        emissiveMap: terrainMap
+        emissiveFactor: view.gameLighting ? Qt.vector3d(0, 0, 0) : Qt.vector3d(0.4, 0.4, 0.4)
+        roughness: 1
+        metalness: 0
+        cullMode: Material.NoCulling
+    }
+
+    Instantiator {
+        id: detailMaterial
+        active: view.detail !== null
+        delegate: TerrainDetailMaterial {
+            layers: view.detail.gpuLayers
+        }
+    }
+
+    Instantiator {
+        id: decalMaterial
+        active: view.detail !== null
+        delegate: TerrainDecalMaterial {
+            layers: view.detail.gpuLayers
+        }
+    }
+
     Texture {
         id: terrainMap
         textureData: view.terrainTexture
@@ -65,22 +102,27 @@ View3D {
         scale: Qt.vector3d(1, view.heightScale, 1)
 
         Model {
-            id: terrain
+            visible: !view.gpuDetail
             geometry: view.terrainGeometry
-            pickable: true
-            materials: PrincipledMaterial {
-                baseColorMap: terrainMap
-                // the preview already has the game's lighting baked in, keep part of it unlit
-                emissiveMap: terrainMap
-                emissiveFactor: Qt.vector3d(0.4, 0.4, 0.4)
-                roughness: 1
-                metalness: 0
-                cullMode: Material.NoCulling
-            }
+            materials: plainMaterial
         }
 
         Model {
-            visible: view.hasWater
+            // every height of the map with the GPU's detail
+            visible: view.gpuDetail
+            geometry: view.detail !== null ? view.detail.gpuLayers.geometry : null
+            materials: detailMaterial.object
+        }
+
+        Model {
+            visible: view.gpuDetail && view.detail.gpuLayers.hasDecals
+            geometry: view.detail !== null ? view.detail.gpuLayers.decalGeometry : null
+            materials: decalMaterial.object
+        }
+
+        Model {
+            // the game's own water color is baked into such textures
+            visible: view.hasWater && !view.gameLighting
             source: "#Rectangle"
             position: Qt.vector3d(view.mapWidth / 2, view.waterElevation, view.mapHeight / 2)
             eulerRotation.x: -90
@@ -105,12 +147,31 @@ View3D {
 
         Model {
             id: propMarkers
-            visible: view.props !== null && view.options.showProps
+            visible: view.props !== null && view.options.showProps && !view.props.empty
             geometry: view.props !== null ? view.props.geometry : null
             pickable: true
             materials: PrincipledMaterial {
                 lighting: PrincipledMaterial.NoLighting
                 vertexColorsEnabled: true
+            }
+        }
+    }
+
+    Repeater3D {
+        model: view.propModelsShown ? view.propModels.models : []
+
+        Model {
+            required property var modelData
+
+            visible: view.options.showProps
+            geometry: modelData.geometry
+            instancing: FileInstancing { source: modelData.instances }
+            instancingLodMin: modelData.nearest
+            instancingLodMax: modelData.farthest
+            materials: PropMaterial {
+                layer: view.propModels
+                entry: modelData
+                heightScale: view.heightScale
             }
         }
     }
@@ -181,6 +242,45 @@ View3D {
     }
 
     Repeater {
+        model: view.markers
+
+        Image {
+            required property var modelData
+            readonly property vector3d screenPosition: {
+                camera.scenePosition; camera.sceneRotation; view.width; view.height
+                view.framesRendered
+                return view.mapFrom3DScene(Qt.vector3d(
+                    modelData.x, modelData.y * view.heightScale, modelData.z))
+            }
+            visible: screenPosition.z > 0
+            x: screenPosition.x - width / 2
+            y: screenPosition.y - height / 2
+            width: modelData.size
+            height: modelData.size
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            source: modelData.icon
+
+            Text {
+                anchors { horizontalCenter: parent.horizontalCenter; top: parent.bottom }
+                visible: text !== ""
+                text: parent.modelData.label
+                color: "white"
+                style: Text.Outline
+                styleColor: "black"
+                font.pixelSize: 12
+            }
+
+            HoverHandler {
+                onHoveredChanged: {
+                    view.hoveredText = hovered ? parent.modelData.text : ""
+                    view.updateReadout()
+                }
+            }
+        }
+    }
+
+    Repeater {
         model: view.options.showWrecks ? view.wrecks : []
 
         Image {
@@ -201,7 +301,7 @@ View3D {
 
             HoverHandler {
                 onHoveredChanged: {
-                    view.hoveredWreck = hovered ? parent.modelData.text : ""
+                    view.hoveredText = hovered ? parent.modelData.text : ""
                     view.updateReadout()
                 }
             }
@@ -214,24 +314,51 @@ View3D {
         onHoveredChanged: view.updateReadout()
     }
 
+    function propAt(x, y, near) {
+        if (!view.options.showProps)
+            return null
+        let found = null
+        const result = view.pick(x, y)
+        if (result.objectHit === propMarkers) {
+            const position = result.scenePosition
+            found = {
+                distance: result.distance, x: position.x, z: position.z,
+                text: view.props.nameAt(position.x, position.z),
+            }
+        }
+        if (view.propModelsShown) {
+            const model = view.propModels.propAt(camera.scenePosition, near, view.heightScale)
+            if (model && (!found || model.distance < found.distance))
+                found = model
+        }
+        return found
+    }
+
     function updateReadout() {
-        if (view.hoveredWreck !== "") {
-            readout.text = view.hoveredWreck
+        if (view.hoveredText !== "") {
+            readout.text = view.hoveredText
             return
         }
-        const result = hover.hovered
-            ? view.pick(hover.point.position.x, hover.point.position.y) : null
-        if (result === null || (result.objectHit !== terrain && result.objectHit !== propMarkers)) {
+        if (!hover.hovered) {
             readout.text = ""
             return
         }
-        const position = result.scenePosition
-        const coordinates = `x ${position.x.toFixed(0)}   z ${position.z.toFixed(0)}`
-        if (result.objectHit === propMarkers) {
-            readout.text = `${coordinates}   ${view.props.nameAt(position.x, position.z)}`
+        const x = hover.point.position.x, y = hover.point.position.y
+        const near = view.mapTo3DScene(Qt.vector3d(x, y, 0))
+        const ground = view.options.terrainPoint(near, view.mapTo3DScene(Qt.vector3d(x, y, 100)))
+        const prop = propAt(x, y, near)
+        const groundDistance = !ground ? Infinity : camera.scenePosition.minus(
+            Qt.vector3d(ground.x, ground.y * view.heightScale, ground.z)).length()
+        if (prop && prop.distance <= groundDistance) {
+            readout.text = `x ${prop.x.toFixed(0)}   z ${prop.z.toFixed(0)}   ${prop.text}`
             return
         }
-        const height = position.y / view.heightScale
+        if (!ground) {
+            readout.text = ""
+            return
+        }
+        const coordinates = `x ${ground.x.toFixed(0)}   z ${ground.z.toFixed(0)}`
+        const height = ground.y
         const depth = view.hasWater ? view.waterElevation - height : 0
         let levels
         if (!view.options.fromWater) {
@@ -370,6 +497,64 @@ View3D {
                 onToggled: view.options.showWrecks = checked
             }
 
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: view.detail !== null
+                text: "Detail"
+            }
+
+            ComboBox {
+                id: detailLevel
+                anchors.verticalCenter: parent.verticalCenter
+                visible: view.detail !== null
+                implicitContentWidthPolicy: ComboBox.WidestText
+                model: view.detail !== null ? view.detail.details : []
+                textRole: "text"
+                valueRole: "value"
+                onActivated: view.detail.detail = currentValue
+                Component.onCompleted: selectCurrent()
+
+                function selectCurrent() {
+                    if (view.detail !== null)
+                        currentIndex = indexOfValue(view.detail.detail)
+                }
+
+                Connections {
+                    target: view.detail
+                    function onDetailChanged() { detailLevel.selectCurrent() }
+                }
+
+                delegate: ItemDelegate {
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width
+                    text: modelData.text
+                    enabled: modelData.enabled
+                    highlighted: detailLevel.highlightedIndex === index
+                }
+            }
+
+            ComboBox {
+                id: textureSize
+                anchors.verticalCenter: parent.verticalCenter
+                visible: view.detail !== null
+                enabled: view.detail !== null && view.detail.detail !== 0
+                model: view.detail !== null ? view.detail.textureSizes : []
+                displayText: `${currentText} px`
+                onActivated: view.detail.textureSize = currentValue
+                Component.onCompleted: selectCurrent()
+
+                function selectCurrent() {
+                    if (view.detail !== null)
+                        currentIndex = indexOfValue(view.detail.textureSize)
+                }
+
+                Connections {
+                    target: view.detail
+                    function onTextureSizeChanged() { textureSize.selectCurrent() }
+                }
+            }
+
             ToolButton {
                 id: help
                 anchors.verticalCenter: parent.verticalCenter
@@ -405,7 +590,44 @@ View3D {
                             ? "\n\nWrecks: icons of the units they are made from,\n"
                                 + "faded ones appear only with some lobby options."
                             : "")
+                        + (view.detail !== null
+                            ? "\n\nDetail: Relief adds the fine relief the preview image misses.\n"
+                                + "Textures paint the map's terrain layers lit like in the game,\n"
+                                + "optionally with its decals; they need Forged Alliance's game files.\n"
+                                + "Full detail blends them on the GPU at the game's resolution.\n"
+                                + "Larger textures take longer to make and more video memory."
+                            : "")
                 }
+            }
+        }
+    }
+
+    Rectangle {
+        anchors { right: parent.right; bottom: parent.bottom; margins: 8 }
+        visible: view.detail !== null && view.detail.baking
+        width: loading.implicitWidth + 16
+        height: loading.implicitHeight + 8
+        radius: 4
+        color: "#c0202020"
+        palette: controls.palette
+
+        Row {
+            id: loading
+            anchors.centerIn: parent
+            spacing: 6
+
+            BusyIndicator {
+                anchors.verticalCenter: parent.verticalCenter
+                running: parent.parent.visible
+                implicitWidth: 24
+                implicitHeight: 24
+            }
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Loading detail"
+                color: "#e0e0e0"
+                font.pixelSize: 14
             }
         }
     }

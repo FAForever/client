@@ -5,6 +5,10 @@ on:
   pull_request:
     branches: [ develop ]
 
+env:
+  PYTHON_VERSION: 3.15
+  ZIG_VERSION: 0.17.1
+
 jobs:
   checks:
     strategy:
@@ -17,7 +21,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: 3.15
+          python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
 
       - name: Install dependencies
@@ -45,6 +49,29 @@ jobs:
 
           python -m pip install pytest-xvfb
 
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Build zig map library (Windows)
+        if: startsWith(matrix.os, 'windows')
+        working-directory: ./src/fa/maps_/zigmaps
+        run: |
+          $LIBPY = $(python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))")
+          $INCLUDEPY = $(python -c "import sysconfig; print(sysconfig.get_config_var('INCLUDEPY'))")
+          $SYSLIBPY = "python" + "${{ env.PYTHON_VERSION }}".Replace(".", "")
+          zig build -Dsyslibpy="$SYSLIBPY" -Dincludepy="$INCLUDEPY" -Dlibpy="$LIBPY" -Drelease=true -Dcpu=baseline
+          move zig-out/bin/zigmaps.dll ../../../../zigmaps.pyd
+
+      - name: Build zig map library (Linux)
+        if: startsWith(matrix.os, 'ubuntu')
+        working-directory: ./src/fa/maps_/zigmaps
+        run: |
+          LIBPY=$(python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))")
+          INCLUDEPY=$(python -c "import sysconfig; print(sysconfig.get_config_var('INCLUDEPY'))")
+          zig build -Dsyslibpy="python3" -Dincludepy="$INCLUDEPY" -Dlibpy="$LIBPY" -Drelease=true -Dcpu=baseline
+          mv zig-out/lib/libzigmaps.so ../../../../zigmaps.so
 
       - name: Test with pytest
         run: |

@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import QVBoxLayout
 from PyQt6.QtWidgets import QWidget
 
 from src import config
+from src.fa.maps_._preview import parse_positions
 from src.fa.maps_.heightmap import Terrain
 from src.fa.maps_.heightmap import read_terrain
 from src.fa.maps_.map_utils import get_save_file
@@ -30,7 +31,9 @@ from src.fa.maps_.props import read_map_props
 from src.fa.maps_.wrecks import Wreck
 from src.fa.maps_.wrecks import read_map_wrecks
 from src.util import THEME
+lazy from src.fa.maps_.terraindetail import TerrainSource
 lazy from src.fa.maps_.viewer3d import MapViewer3D
+lazy from src.fa.maps_.viewer3d import map_markers
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +62,11 @@ class MapPreviewDialog(QDialog):
         render: Callable[..., QPixmap],
         mapdir: str | None,
         parent: QWidget | None = None,
+        armies: dict[str, dict] | None = None,
     ) -> None:
         super().__init__(parent)
         self._render = render
+        self._armies = armies
         mapdir = mapdir if mapdir and os.path.isdir(mapdir) else None
         self._scmap = get_scmap_file(mapdir) if mapdir else None
         self._savefile = get_save_file(mapdir) if mapdir else None
@@ -189,6 +194,15 @@ class MapPreviewDialog(QDialog):
             logger.warning("Could not read wrecks of %s: %s", self._savefile, e)
             return []
 
+    def load_positions(self) -> dict[str, dict[str, QPointF]]:
+        if self._savefile is None:
+            return {}
+        try:
+            return parse_positions(self._savefile)
+        except (OSError, ValueError) as e:
+            logger.warning("Could not read markers of %s: %s", self._savefile, e)
+            return {}
+
     def show_3d_view(self) -> None:
         if (error := self.open_3d_view(self.windowHandle())) is not None:
             QMessageBox.warning(self, "3D view", error)
@@ -200,9 +214,12 @@ class MapPreviewDialog(QDialog):
             return None
         if self._scmap is None or (terrain := self.load_terrain()) is None:
             return "Could not read this map's terrain."
-        texture = self._render().toImage()
         props = read_map_props(self._scmap)
-        viewer = MapViewer3D(terrain, texture, transient_parent, props, self.load_wrecks())
+        source = TerrainSource(self._scmap, terrain)
+        markers = map_markers(self.load_positions(), self._armies, terrain.heights)
+        viewer = MapViewer3D(
+            terrain, source.preview, transient_parent, props, self.load_wrecks(), source, markers,
+        )
         if not viewer.loaded():
             viewer.deleteLater()
             return "3D view is not available, see the log."
@@ -256,9 +273,11 @@ def show_map_preview(
     render: Callable[..., QPixmap],
     mapdir: str | None,
     parent: QWidget | None = None,
+    armies: dict[str, dict] | None = None,
 ) -> None:
+    """armies: the game's by army name, with their PlayerName and hexcolor, to mark spawns."""
     if config.Settings.get(OPEN_3D_SETTING, False, type=bool):
-        dialog = MapPreviewDialog(render, mapdir)
+        dialog = MapPreviewDialog(render, mapdir, armies=armies)
         # a modal window blocks input to other windows, the view has to belong to it then;
         # otherwise it's a window of its own, not kept above the client
         modal = QApplication.activeModalWidget()
@@ -271,7 +290,7 @@ def show_map_preview(
                 owner.installEventFilter(_CloseViewWithWindow(dialog))
             return
         dialog.deleteLater()
-    dialog = MapPreviewDialog(render, mapdir, parent)
+    dialog = MapPreviewDialog(render, mapdir, parent, armies)
     dialog.exec()
     dialog.deleteLater()
 

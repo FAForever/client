@@ -66,6 +66,20 @@ def image_from_dds_data(reader: io.BufferedReader) -> QImage:
     ).rgbSwapped()
 
 
+def load_map_data(mapdir: str) -> MapData:
+    """The map's size and preview image, without markers."""
+    scmap = get_scmap_file(mapdir)
+    assert scmap is not None
+    try:
+        return map_data_from_scmap(scmap)
+    except struct.error as e:
+        logger.warning("Could not extract map data from .scmap file: %s", e)
+        dds_file = get_dds_file(mapdir)
+        assert dds_file is not None
+        image = image_from_dds(dds_file)
+        return MapData(image.width(), image.height(), image)
+
+
 def create_large_preview(
         mapdir: str,
         armies: dict[str, dict[str, str | float]] | None = None,
@@ -73,16 +87,8 @@ def create_large_preview(
         scale: int = 1,
         relief: np.ndarray | None = None,
 ) -> QPixmap:
-    scmap = get_scmap_file(mapdir)
-    assert scmap is not None
     try:
-        mapdata = map_data_from_scmap(scmap).scale_image_by(scale)
-    except struct.error as e:
-        logger.warning("Could not extract map data from .scmap file: %s", e)
-        dds_file = get_dds_file(mapdir)
-        assert dds_file is not None
-        image = image_from_dds(dds_file)
-        mapdata = MapData(image.width(), image.height(), image).scale_image_by(scale)
+        mapdata = load_map_data(mapdir).scale_image_by(scale)
     except Exception as e:
         logger.warning("Could not extract map data %s", e)
         return QPixmap()

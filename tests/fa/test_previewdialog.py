@@ -78,6 +78,13 @@ def test_unreadable_wrecks_are_skipped(application, mocker, tmp_path):
     assert dialog.load_wrecks() == []
 
 
+def test_unreadable_markers_are_skipped(application, mocker, tmp_path):
+    mocker.patch.object(config.Settings, "get", side_effect=hillshade_enabled)
+    (tmp_path / "map_save.lua").write_text("['ARMY_1'] = {\n['position'] = VECTOR3( x, y )\n")
+    dialog = MapPreviewDialog(mocker.Mock(return_value=QPixmap(8, 8)), str(tmp_path))
+    assert dialog.load_positions() == {}
+
+
 @pytest.mark.parametrize(
     ("height", "water", "from_water", "text"), [
         (30.0, None, False, "height 30.0"),

@@ -143,6 +143,7 @@ class ReplayInfoTab(QWidget):
             partial(replay_map_preview, self.replay, scale=scale),
             folderForMap(self.replay.map_folder_name()),
             self,
+            replay_armies(self.replay),
         )
 
     def update_map_pixmap(self) -> None:
@@ -165,6 +166,13 @@ class ReplayInfoTab(QWidget):
         self.map_obtained.emit(self.replay)
 
 
+def replay_armies(replay: ReplayParser) -> dict[str, dict]:
+    armies = {army["ArmyName"]: army for army in replay.army.values()}
+    for army in armies.values():
+        army["hexcolor"] = army_color(army)
+    return armies
+
+
 def replay_map_preview(
         replay: ReplayParser,
         *,
@@ -175,11 +183,4 @@ def replay_map_preview(
     folder_path = folderForMap(replay.map_folder_name())
     if folder_path is None or not os.path.exists(folder_path):
         return nomap
-
-    armies = {
-        army["ArmyName"]: army
-        for army in replay.army.values()
-    }
-    for army in armies.values():
-        army["hexcolor"] = army_color(army)
-    return create_large_preview(folder_path, armies, scale=scale, relief=relief)
+    return create_large_preview(folder_path, replay_armies(replay), scale=scale, relief=relief)

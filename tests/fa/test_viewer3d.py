@@ -1,5 +1,7 @@
 import numpy as np
 import pytest
+from PyQt6.QtCore import QPointF
+from PyQt6.QtCore import QSize
 from PyQt6.QtGui import QColor
 from PyQt6.QtGui import QImage
 from PyQt6.QtGui import QVector3D
@@ -7,21 +9,31 @@ from PyQt6.QtGui import QVector3D
 from src import config
 from src.fa.maps_.heightmap import Terrain
 from src.fa.maps_.props import MapProp
+from src.fa.maps_.terrainmesh import COARSE_GRID_SIZE
+from src.fa.maps_.terrainmesh import FINE_GRID_SIZE
+from src.fa.maps_.terrainmesh import TerrainGeometry
+from src.fa.maps_.terrainmesh import grid_strip
+from src.fa.maps_.terrainmesh import grid_triangles
+from src.fa.maps_.terrainmesh import mesh_bytes
+from src.fa.maps_.terrainmesh import terrain_mesh
 from src.fa.maps_.viewer3d import AXES_SETTING
+from src.fa.maps_.viewer3d import DETAIL_SETTING
 from src.fa.maps_.viewer3d import FROM_WATER_SETTING
 from src.fa.maps_.viewer3d import GRID_STEP_SETTING
 from src.fa.maps_.viewer3d import HEIGHT_SCALE_SETTING
 from src.fa.maps_.viewer3d import MAX_LATTICE_LEVELS
 from src.fa.maps_.viewer3d import PROPS_SETTING
+from src.fa.maps_.viewer3d import TEXTURE_SIZE_SETTING
 from src.fa.maps_.viewer3d import WRECKS_SETTING
 from src.fa.maps_.viewer3d import MapViewer3D
 from src.fa.maps_.viewer3d import PropMarkers
-from src.fa.maps_.viewer3d import TerrainGeometry
 from src.fa.maps_.viewer3d import ViewerOptions
 from src.fa.maps_.viewer3d import lattice
 from src.fa.maps_.viewer3d import light_rotation
+from src.fa.maps_.viewer3d import map_markers
 from src.fa.maps_.viewer3d import prop_kind
 from src.fa.maps_.viewer3d import prop_name
+from src.fa.maps_.viewer3d import terrain_hit
 from src.fa.maps_.viewer3d import tick_step
 from src.fa.maps_.viewer3d import ticks
 from src.fa.maps_.viewer3d import wreck_markers
@@ -37,23 +49,75 @@ def vertices(geometry: TerrainGeometry) -> np.ndarray:
 
 def test_terrain_geometry_small_map(application):
     heights = np.arange(9, dtype=np.float32).reshape(3, 3)
-    geometry = TerrainGeometry(heights)
+    geometry = TerrainGeometry(mesh_bytes(*terrain_mesh(heights, COARSE_GRID_SIZE)[:2]))
     verts = vertices(geometry)
     assert len(verts) == 9
-    # two triangles per cell
-    assert len(bytes(geometry.indexData())) == 4 * 3 * 2 * 4
+    assert len(bytes(geometry.indexData())) == (2 * (2 * 3 + 2) - 2) * 4
     # position (x, height, z) and texture coordinates of the far corner
     np.testing.assert_allclose(verts[-1][[0, 1, 2, 6, 7]], [2, 8, 2, 1, 1])
     np.testing.assert_allclose(np.linalg.norm(verts[:, 3:6], axis=1), 1, rtol=1e-6)
 
 
-def test_terrain_geometry_downsamples_large_maps(application):
-    geometry = TerrainGeometry(np.zeros((2049, 2049), np.float32))
+@pytest.mark.parametrize(("size", "side"), [(COARSE_GRID_SIZE, 257), (FINE_GRID_SIZE, 1025)])
+def test_terrain_geometry_downsamples_large_maps(application, size, side):
+    mesh = terrain_mesh(np.zeros((2049, 2049), np.float32), size)
+    geometry = TerrainGeometry(mesh_bytes(mesh.vertices, mesh.indices))
     verts = vertices(geometry)
-    assert len(verts) == 257 * 257
+    assert len(verts) == side * side
     # the far edge of the map is kept
     assert verts[:, 0].max() == 2048
     assert verts[:, 2].max() == 2048
+
+
+def triangles(indices: np.ndarray, strip: bool) -> set[tuple[int, ...]]:
+    if not strip:
+        corners = indices.reshape(-1, 3).tolist()
+    else:
+        corners = [
+            indices[[k + 1, k, k + 2] if k % 2 else [k, k + 1, k + 2]].tolist()
+            for k in range(len(indices) - 2)
+        ]
+    return {
+        min(tuple(t[i:] + t[:i]) for i in range(3)) for t in corners if len(set(t)) == 3
+    }
+
+
+def test_grid_strip_has_the_grid_triangles():
+    strip = triangles(grid_strip(4, 5), True)
+    assert strip == triangles(grid_triangles(4, 5), False)
+
+
+def test_terrain_hit():
+    heights = np.zeros((11, 11), np.float32)
+    heights[:, 6:] = 4
+    assert terrain_hit(heights, (2, 10, 3), (0, -1, 0)) == pytest.approx((2, 0, 3))
+    assert terrain_hit(heights, (8, 10, 3), (0, -1, 0)) == pytest.approx((8, 4, 3))
+    assert terrain_hit(heights, (0, 2, 3), (1, 0, 0)) == pytest.approx((5.5, 2, 3))
+    assert terrain_hit(heights, (2, 10, 3), (0, 1, 0)) is None
+    assert terrain_hit(heights, (20, 10, 3), (1, -1, 0)) is None
+
+
+def test_terrain_hit_edge_cases():
+    flat = np.full((513, 513), 3, np.float32)
+    assert terrain_hit(flat, (512, 10, 256), (0, -1, 0)) == pytest.approx((512, 3, 256))
+    hit = terrain_hit(flat, (256, 64, 512), (0, -28, -96))
+    assert hit == pytest.approx((256, 3, 512 - 61 * 96 / 28))
+    ridge = np.zeros((129, 129), np.float32)
+    ridge[:, 64] = 10
+    assert terrain_hit(ridge, (0, 9, 32), (1, 0, 0)) == pytest.approx((63.9, 9, 32))
+    steep = np.full((129, 129), 10, np.float32)
+    steep[1, 0] = 0
+    for scale in (0.5, 1, 2):
+        direction = (2**-20 * scale, -100 * scale, -(2**-20) * scale)
+        assert terrain_hit(steep, (2**-10, 4096, 1 - 2**-10), direction) is not None
+
+
+def test_terrain_point_takes_the_scaled_scene(application):
+    terrain = Terrain(np.full((5, 5), 3, np.float32), None, (0, 1, 0))
+    options = ViewerOptions(terrain, False, 2.0, 0)
+    point = options.terrainPoint(QVector3D(1, 20, 2), QVector3D(1, 10, 2))
+    assert (point.x(), point.y(), point.z()) == pytest.approx((1, 3, 2))
+    assert options.terrainPoint(QVector3D(1, 20, 2), QVector3D(1, 30, 2)) is None
 
 
 def test_light_shines_away_from_sun():
@@ -224,13 +288,24 @@ PROPS = [
 WRECKS = [Wreck("uel0202", 8.0, 4.0, optional=False), Wreck("xxx0000", 2.0, 2.0, optional=True)]
 
 
+class PreviewOnlySource:
+    textures_available = False
+
+    def __init__(self, preview: QImage) -> None:
+        self.preview = preview
+
+
 def make_viewer(
-    props: list[MapProp] | None = None, wrecks: list[Wreck] | None = None,
+    props: list[MapProp] | None = None,
+    wrecks: list[Wreck] | None = None,
+    detail: bool = False,
+    markers: list[dict] | None = None,
 ) -> MapViewer3D:
     texture = QImage(16, 16, QImage.Format.Format_RGBA8888)
     texture.fill(QColor("green"))
     terrain = Terrain(np.zeros((17, 17), np.float32), 5.0, (0.6, 0.8, 0.0))
-    return MapViewer3D(terrain, texture, None, props, wrecks)
+    source = PreviewOnlySource(texture) if detail else None
+    return MapViewer3D(terrain, texture, None, props, wrecks, source, markers)
 
 
 def test_wreck_markers(application):
@@ -242,6 +317,32 @@ def test_wreck_markers(application):
     assert not pillar["optional"]
     assert unknown["icon"] == ""
     assert unknown["text"] == "x 2   z 2   wreck: xxx0000   (only with some lobby options)"
+
+
+POSITIONS = {
+    "army": {"ARMY_1": QPointF(4, 5), "ARMY_2": QPointF(12, 12)},
+    "mass": {1: QPointF(2, 3)},
+    "hydro": {1: QPointF(6, 7)},
+}
+
+
+def test_map_markers_without_armies():
+    heights = np.arange(17 * 17, dtype=np.float32).reshape(17, 17)
+    hydro, mass, army, _ = map_markers(POSITIONS, None, heights)
+    assert (mass["x"], mass["y"], mass["z"]) == (2, 3 * 17 + 2, 3)
+    assert mass["icon"] == "image://mapicons/mass"
+    assert mass["text"] == "x 2   z 3   mass"
+    assert hydro["icon"] == "image://mapicons/hydro"
+    assert army["icon"] == "image://mapicons/army"
+    assert army["label"] == ""
+
+
+def test_map_markers_of_game_armies():
+    armies = {"ARMY_2": {"PlayerName": "Bob", "hexcolor": "#2060ff"}}
+    *_, army = map_markers(POSITIONS, armies, np.zeros((17, 17), np.float32))
+    assert army["icon"] == "image://mapicons/army/2060ff"
+    assert army["label"] == "Bob"
+    assert army["text"] == "x 12   z 12   ARMY_2: Bob"
 
 
 def test_map_viewer_loads_wreck_icons(application, settings, caplog):
@@ -281,6 +382,8 @@ def test_prop_markers(application):
     assert markers.nameAt(4.0, 4.05) == "rock: rock01"
     assert markers.nameAt(12.0, 8.0) == "tree: pine06_groupa"
     assert markers.nameAt(8.0, 15.0) == ""
+    markers.set_props([])
+    assert markers.empty and not markers.geometry.vertexData() and markers.nameAt(4.0, 4.0) == ""
 
 
 def test_map_viewer_loads_with_props(application, settings, caplog):
@@ -300,10 +403,37 @@ def test_map_viewer_without_props(application, settings, qtlog):
     assert not [record.message for record in qtlog.records]
 
 
+def test_map_viewer_loads_marker_icons(application, settings, qtlog):
+    armies = {"ARMY_1": {"PlayerName": "Alice", "hexcolor": "#e01010"}}
+    markers = map_markers(POSITIONS, armies, np.zeros((17, 17), np.float32))
+    viewer = make_viewer(markers=markers)
+    assert viewer.loaded()
+    assert len(viewer.rootObject().property("markers")) == 3
+    for kind in ("mass", "hydro", "army/e01010"):
+        pixmap, _ = viewer._map_icon_provider.requestPixmap(kind, QSize())
+        assert not pixmap.isNull()
+    assert not [record.message for record in qtlog.records]
+    viewer.deleteLater()
+
+
 def test_map_viewer_loads(application, settings, caplog):
     viewer = make_viewer()
     assert viewer.loaded()
     assert not caplog.records
+    viewer.deleteLater()
+
+
+def test_map_viewer_loads_with_detail(application, settings, qtlog):
+    viewer = make_viewer(detail=True)
+    assert viewer.loaded()
+    assert viewer.rootObject().property("detail") is viewer.detail
+    assert not viewer.rootObject().property("gameLighting")
+    viewer.detail.textureSize = 4096
+    viewer.show()
+    viewer.close()
+    settings.assert_any_call(DETAIL_SETTING, 0)
+    settings.assert_any_call(TEXTURE_SIZE_SETTING, 4096)
+    assert not [record.message for record in qtlog.records]
     viewer.deleteLater()
 
 
